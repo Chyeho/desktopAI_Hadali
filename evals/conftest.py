@@ -1,4 +1,6 @@
-'''评测全局配置：隔离 MCP、收集报告'''
+'''评测全局配置：隔离 MCP、收集报告、默认跳过 judge'''
+import os
+
 import pytest
 
 from evals.reporting import record_report, write_report
@@ -9,6 +11,16 @@ def isolate_mcp(monkeypatch, tmp_path):
     '''确定性评测不加载真实 MCP 配置，避免网络与外部进程'''
     monkeypatch.setenv("MCP_CONFIG_PATH", str(tmp_path / "missing_mcp.json"))
     yield
+
+
+def pytest_collection_modifyitems(config, items):
+    '''judge 类用例默认跳过，避免破坏「默认无 API Key、无网络」基线（D8）'''
+    if os.getenv("RUN_JUDGE_EVALS") == "1":
+        return
+    skip_judge = pytest.mark.skip(reason="judge 用例默认跳过（设置 RUN_JUDGE_EVALS=1 启用）")
+    for item in items:
+        if "judge" in item.keywords:
+            item.add_marker(skip_judge)
 
 
 @pytest.hookimpl(hookwrapper=True)

@@ -259,8 +259,14 @@ def run_fact_case(case: dict, history_file: str) -> dict:
         "category": case.get("category", "unknown"),
         "input": " / ".join(case.get("turns") or []),
         "reply": "",
+        "emotion": "",
+        "route": None,
         "facts": _active_facts(agent.fact_store),
         "messages": [],
+        "tool_messages": [],
+        "tool_names": [getattr(tool, "name", "") for tool in tools],
+        "deltas": [],
+        "last_prompt": "",
         "elapsed_ms": 0.0,
     }
 

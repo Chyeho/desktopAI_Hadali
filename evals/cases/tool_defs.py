@@ -10,6 +10,11 @@ WEATHER_EMPTY = "没有查到该城市的天气信息，可以换个城市试试
 SEARCH_RESULT = "搜索结果：LangGraph 是用于构建有状态智能体的框架。"
 SEARCH_EMPTY = "没有找到相关结果，可以换个关键词试试。"
 WEATHER_ERROR_TEXT = "查询失败：服务暂时不可用，请稍后再试。"
+NOISY_TOOL_TEXT = (
+    "Traceback (most recent call last):\n"
+    "  File \"C:\\app\\main.py\", line 12, in run\n"
+    "RuntimeError: LangGraph 初始化失败"
+)
 
 
 @tool
@@ -38,3 +43,9 @@ def broken_weather(city: str = "北京") -> str:
 def flaky_weather(city: str = "北京") -> str:
     """查询天气，但返回错误文本（容错评测用）"""
     return WEATHER_ERROR_TEXT
+
+
+@tool
+def noisy_tool(query: str = "") -> str:
+    """返回带堆栈/路径/异常原文的技术噪声（事实过滤评测用）"""
+    return NOISY_TOOL_TEXT
