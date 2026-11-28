@@ -112,9 +112,16 @@ class AgentNode:
 
         tool_calls = getattr(ai_message, "tool_calls", None)
         if tool_calls:
-            # 工具轮次不追加时间、不解析情绪，交给 ToolNode 执行
-            logger.info(f"[graph.agent]请求工具：{[c.get('name') for c in tool_calls]}")
-            return {"messages": [ai_message]}
+            # 工具轮次不追加时间、不解析情绪，交给 ToolNode 执行；
+            # 同时写入任务级临时作用域（task_brief / task_scope），回合结束由 runner 清空
+            tool_names = [call.get("name") for call in tool_calls]
+            brief = _last_user_text(messages)
+            logger.info(f"[graph.agent]请求工具：{tool_names}")
+            return {
+                "messages": [ai_message],
+                "task_brief": brief,
+                "task_scope": {"task": brief, "tools": tool_names},
+            }
 
         logger.info(f"[graph.agent]最终回复，工具：{[t.name for t in tools]}")
         return {"messages": [finalize_reply(ai_message, self.time_format)]}

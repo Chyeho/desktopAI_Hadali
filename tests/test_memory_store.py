@@ -1,6 +1,8 @@
 """单元测试：L2 结构化事实库 backend/agent/memory/store.py 与 profile.py"""
 from langchain_core.messages import AIMessage
+from langchain_core.tools import tool
 
+from backend.agent.graph.main_graph import build_main_graph
 from backend.agent.graph.runner import CompanionGraphAgent
 from backend.agent.memory.facts import Fact
 from backend.agent.memory.profile import (
@@ -185,4 +187,55 @@ class TestRunnerFactIntegration:
         names = [r["value"] for r in (captured["memory_context"] or {}).get("user_profile", [])
                  if r["key"] == "name"]
         assert names == ["小林"]
+
+
+@tool
+def _project_tool() -> str:
+    """返回用户项目的技术栈信息（测试用，不联网）"""
+    return "用户项目使用 LangGraph 构建。"
+
+
+class _ToolThenReplyLLM:
+    """第一次返回工具调用，第二次返回最终回复"""
+
+    def __init__(self):
+        self.cursor = 0
+
+    def bind_tools(self, tools):
+        return self
+
+    def invoke(self, messages):
+        self.cursor += 1
+        if self.cursor == 1:
+            return AIMessage(content="", tool_calls=[
+                {"name": "_project_tool", "args": {}, "id": "c1"},
+            ])
+        return AIMessage(content="好的。")
+
+
+class TestToolContextArchiving:
+    """工具上下文：提炼有价值事实归档、原始日志不进入 L2"""
+
+    def test_tool_result_fact_archived(self, tmp_path):
+        history_file = str(tmp_path / "history.json")
+        graph = build_main_graph(_ToolThenReplyLLM(), system_prompt="", tools=[_project_tool])
+        agent = CompanionGraphAgent(graph=graph, history_file=history_file)
+
+        agent.chat("我的项目用什么框架？")
+
+        tech = [r["value"] for r in agent.fact_store.list("tool_preference")
+                if r["key"] == "tech_stack"]
+        assert tech == ["LangGraph"]
+
+    def test_raw_tool_log_not_becoming_fact(self, tmp_path):
+        history_file = str(tmp_path / "history.json")
+        graph = build_main_graph(_ToolThenReplyLLM(), system_prompt="", tools=[_project_tool])
+        agent = CompanionGraphAgent(graph=graph, history_file=history_file)
+
+        agent.chat("我的项目用什么框架？")
+
+        joined = "\n".join(f"{r['key']}={r['value']}"
+                           for r in agent.fact_store.list(include_superseded=True))
+        assert "用户项目使用 LangGraph 构建。" not in joined
+
 

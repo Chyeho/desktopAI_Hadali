@@ -304,6 +304,35 @@ class TestHistoryMirror:
         assert saved[-1].content == "今天晴"
 
 
+class TestTaskScope:
+    """工具轮次的任务级临时作用域（task_brief / task_scope）"""
+
+    def test_tool_round_writes_task_scope(self):
+        from backend.agent.graph.agent_node import AgentNode
+
+        class _ToolCallLLM:
+            def bind_tools(self, tools):
+                return self
+
+            def invoke(self, messages):
+                return AIMessage(content="", tool_calls=[
+                    {"name": "_fake_echo", "args": {"text": "hi"}, "id": "c1"},
+                ])
+
+        node = AgentNode(_ToolCallLLM(), system_prompt="", tools=[_fake_echo])
+        out = node({"messages": [HumanMessage(content="帮我用工具确认") ]})
+
+        assert out["task_brief"] == "帮我用工具确认"
+        assert out["task_scope"]["tools"] == ["_fake_echo"]
+
+    def test_runner_clears_task_scope_each_turn(self):
+        agent = CompanionGraphAgent(_FakeLLM())
+        state, _ = agent._prepare_turn("s1", "你好")
+
+        assert state["task_brief"] is None
+        assert state["task_scope"] is None
+
+
 class TestStreamChat:
     """stream_chat：逐 token 输出且过滤情绪标签"""
 
