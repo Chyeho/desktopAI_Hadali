@@ -1,8 +1,8 @@
 '''图引擎的工具装配
 
 - 通用工具：天气、搜索，由主图自持注册表加载（时间能力已迁至 utils，不在注册表）
-- MCP 工具：按 config/mcp_servers.json 可选加载，未配置/异常/超时一律降级为空
-- 工具分组：general 默认挂载；office 预留给“办公按需加载”，本阶段为空
+- MCP 工具：按 config/mcp_servers.json 生成工具目录，进入工具节点后异步加载、进程内常驻
+- 工具分组：general 默认挂载；office 只读工具组命中办公关键词时追加
 '''
 import asyncio
 import json
