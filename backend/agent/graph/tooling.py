@@ -12,6 +12,7 @@ from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool
 
+from backend.agent.tools.notes import build_office_tools
 from backend.agent.tools.weather import get_weather
 from backend.agent.tools.web_search import web_search
 from utils.logger_handler import logger
@@ -31,8 +32,8 @@ BASE_TOOL_MAP: dict[str, BaseTool] = {
 }
 # 已迁出的时间工具名：若后续误注册，构造时剔除
 TIME_TOOL_NAME = "get_current_time"
-# 办公工具组（预留，后续按需挂载文件/表格等轻量工具）
-OFFICE_TOOLS: list[BaseTool] = []
+# 办公工具组：只读、本地、临时目录隔离的轻量工具，按需挂载（D5）
+OFFICE_TOOLS: list[BaseTool] = build_office_tools()
 # 命中这些关键词时才考虑挂载 office 工具组
 OFFICE_KEYWORDS = ("文档", "表格", "excel", "word", "ppt", "文件", "整理", "报告", "周报")
 
@@ -231,11 +232,14 @@ def get_agent_tools() -> list[BaseTool]:
 def select_tools_for(text: str, tools: list[BaseTool] | None = None) -> list[BaseTool]:
     '''按用户文本选择本轮可用工具
 
-    本阶段 office 组为空，行为等价于 general；后续 office 工具就绪后，
-    命中办公关键词会追加挂载。
+    默认挂载 general 组；命中办公关键词时追加 office 只读工具组（按需加载）。
     '''
     selected = list(get_agent_tools() if tools is None else tools)
     lowered = (text or "").lower()
     if any(keyword in lowered for keyword in OFFICE_KEYWORDS):
-        selected.extend(OFFICE_TOOLS)
+        existing = {tool.name for tool in selected}
+        appended = [tool for tool in OFFICE_TOOLS if tool.name not in existing]
+        if appended:
+            selected.extend(appended)
+            logger.info(f"[graph.tooling]命中办公关键词，追加 office 工具：{[t.name for t in appended]}")
     return selected

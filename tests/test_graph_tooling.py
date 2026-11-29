@@ -83,9 +83,11 @@ class TestSelectToolsFor:
         assert len(select_tools_for("今天有点累")) == 2
 
     def test_office_keyword_appends_office_group(self):
-        """本阶段 office 组为空，命中关键词也不改变工具数量"""
-        assert OFFICE_TOOLS == []
-        assert len(select_tools_for("帮我整理一份周报表格")) == 2
+        """命中办公关键词时追加 office 只读工具组（T3 按需加载生效）"""
+        assert [t.name for t in OFFICE_TOOLS] == ["list_notes", "read_note"]
+        selected = select_tools_for("帮我整理一份周报表格")
+        assert len(selected) == 2 + len(OFFICE_TOOLS)
+        assert {"list_notes", "read_note"}.issubset({t.name for t in selected})
 
     def test_accepts_custom_tools(self):
         assert [t.name for t in select_tools_for("你好", [_fake_office])] == ["_fake_office"]

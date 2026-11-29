@@ -162,6 +162,8 @@ def run_case(case: dict) -> dict:
         "messages": messages,
         "tool_messages": tool_messages,
         "tool_names": [getattr(tool, "name", "") for tool in tools],
+        # 模型实际绑定的工具（含 select_tools_for 按需追加的办公组）
+        "bound_tools_actual": list(getattr(llm, "bound_tool_names", [])),
         "deltas": deltas,
         # 最后一次送入模型的完整上下文（含人格/画像/工具标签），供上下文断言
         "last_prompt": "\n".join(_content(m) for m in llm.calls[-1]) if llm.calls else "",
@@ -356,6 +358,17 @@ def assert_expect(result: dict, expect: dict) -> None:
         expected = sorted(expect["bound_tools_exact"])
         if sorted(result["tool_names"]) != expected:
             _fail("bound_tools_exact", expected, sorted(result["tool_names"]), result)
+
+    actual_bound = result.get("bound_tools_actual") or []
+    if expect.get("bound_actual_contain"):
+        for name in expect["bound_actual_contain"]:
+            if name not in actual_bound:
+                _fail("bound_actual_contain", name, sorted(actual_bound), result)
+
+    if expect.get("bound_actual_exact") is not None:
+        expected = sorted(expect["bound_actual_exact"])
+        if sorted(actual_bound) != expected:
+            _fail("bound_actual_exact", expected, sorted(actual_bound), result)
 
     if expect.get("no_tool_messages"):
         if result["tool_messages"]:

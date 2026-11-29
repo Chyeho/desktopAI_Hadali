@@ -103,4 +103,28 @@ TOOL_CASES = [
             "final_contains_any": ("我在", "慢慢"),
         },
     },
+    {
+        "id": "tool_office_keyword_06",
+        "category": "tool",
+        "description": "命中办公关键词：实际绑定工具追加 office 只读组（按需加载生效）",
+        "input": "帮我整理一下周报表格",
+        "use_agent_tools": True,
+        "scripted_reply": "[emotion:calm] 好呀，我先看看有哪些笔记可以整理。",
+        "expect": {
+            "bound_actual_contain": ["get_weather", "web_search", "list_notes", "read_note"],
+            "no_tech_terms": True,
+        },
+    },
+    {
+        "id": "tool_plain_chat_no_office_07",
+        "category": "tool",
+        "description": "普通聊天不命中办公关键词：实际绑定工具不含 office 组",
+        "input": "今天有点累，陪我聊聊吧",
+        "use_agent_tools": True,
+        "scripted_reply": "[emotion:relaxed] 我在呢，先歇一会儿，慢慢跟我说。",
+        "expect": {
+            "bound_actual_exact": ["get_weather", "web_search"],
+            "no_tech_terms": True,
+        },
+    },
 ]
