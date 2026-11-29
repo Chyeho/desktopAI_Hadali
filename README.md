@@ -78,14 +78,14 @@ MODEL=deepseek-chat
 
 # 2. 语音合成（TTS，qwen3-tts 单源；未配置则只显示文字）
 DASHSCOPE_API_KEY=sk-你的阿里云密钥
-DASHSCOPE_MODEL=qwen3-tts-vd-2026-01-26
-DASHSCOPE_VOICE=音色ID
+DASHSCOPE_MODEL=qwen3-tts-flash
+DASHSCOPE_VOICE=Cherry
 ```
 
 说明：
 
 - `API_KEY` / `BASE_URL` / `MODEL` 为必填，默认 DeepSeek。
-- TTS 仅使用 `DASHSCOPE_API_KEY` 对应的 qwen3-tts；未配置或合成失败时状态转为 `down`，只显示文字并由提示词驱动人格化说明，不回落其他音色。
+- TTS 仅使用 `DASHSCOPE_API_KEY` 对应的 qwen3-tts（默认 `qwen3-tts-flash` + `Cherry`）；未配置或合成失败时状态转为 `down`，只显示文字并由提示词驱动人格化说明，不回落其他音色。旧的自定义声音设计模型 `qwen3-tts-vd-2026-01-26` 已下线，对应 `qwen-tts-vd-*` 音色不可再用。
 - 其余可选环境变量：
 
 | 变量 | 默认 | 说明 |

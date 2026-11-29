@@ -31,8 +31,8 @@ _ENV = load_env(_ENV_PATH, missing_ok=True)
 # ---- 配置常量 ----
 # 阿里云百炼 qwen3-tts（云端多语言，需 API Key）
 DASHSCOPE_API_KEY = _ENV.get('DASHSCOPE_API_KEY', '').strip()
-DASHSCOPE_MODEL = _ENV.get('DASHSCOPE_MODEL', 'qwen3-tts-vd-2026-01-26').strip() or 'qwen3-tts-vd-2026-01-26'
-DASHSCOPE_VOICE = _ENV.get('DASHSCOPE_VOICE', 'longxiaoxia_v2').strip() or 'longxiaoxia_v2'
+DASHSCOPE_MODEL = _ENV.get('DASHSCOPE_MODEL', 'qwen3-tts-flash').strip() or 'qwen3-tts-flash'
+DASHSCOPE_VOICE = _ENV.get('DASHSCOPE_VOICE', 'Cherry').strip() or 'Cherry'
 
 # ---- 状态常量 ----
 STATUS_CONNECTING = 'connecting'
@@ -234,6 +234,12 @@ def _speak_with_qwen_tts(dashscope, text: str, session: int) -> bool:
     for chunk in response:
         if session != _player.session:   # 会话已被新播报取代，提前退出
             return produced
+        status = getattr(chunk, 'status_code', None)
+        if status is not None and int(status) >= 400:
+            print(f"[TTS] qwen3-tts 返回错误：status={status} "
+                  f"code={getattr(chunk, 'code', None)} "
+                  f"message={getattr(chunk, 'message', None)}")
+            return False
         if chunk.output is None:
             continue
         audio = getattr(chunk.output, 'audio', None)
@@ -263,6 +269,8 @@ def _speak_with_qwen_tts(dashscope, text: str, session: int) -> bool:
             if session != _player.session:
                 break
             _player.enqueue(pcm[i:i + block], session)
+    if not produced:
+        print(f"[TTS] qwen3-tts 未返回音频（model={DASHSCOPE_MODEL}, voice={DASHSCOPE_VOICE}）")
     return produced
 
 

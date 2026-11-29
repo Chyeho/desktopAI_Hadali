@@ -141,3 +141,33 @@ class TestSpeechGating:
             remaining.append(service._synth_queue.get_nowait())
         assert remaining[0][1] == "今天"
         assert remaining[-1][1] is tts._END_SIGNAL
+
+
+class _ErrorChunk:
+    """模拟 DashScope 返回的错误块（output 为空，携带 status/code/message）"""
+
+    output = None
+    status_code = 404
+    code = "InvalidParameter"
+    message = "Model not exist."
+
+
+class _FakeDashscope:
+    base_http_api_url = ""
+
+    class MultiModalConversation:
+        @staticmethod
+        def call(**kwargs):
+            return iter([_ErrorChunk()])
+
+
+class TestSynthesisErrors:
+    def test_error_chunk_is_surfaced(self, monkeypatch, capsys):
+        player = _FakePlayer()
+        player.set_session(1)
+        monkeypatch.setattr(tts, "_player", player)
+
+        assert tts._speak_with_qwen_tts(_FakeDashscope, "你好", 1) is False
+        out = capsys.readouterr().out
+        assert "qwen3-tts 返回错误" in out
+        assert "Model not exist" in out
