@@ -314,6 +314,17 @@ def assert_expect(result: dict, expect: dict) -> None:
         if len(executed_tools) != expected_count:
             _fail("tool_message_count", expected_count, executed_tools, result)
 
+    if expect.get("tool_calls_le") is not None:
+        if len(executed_tools) > expect["tool_calls_le"]:
+            _fail("tool_calls_le", f"工具执行次数 ≤ {expect['tool_calls_le']}",
+                  executed_tools, result)
+
+    if expect.get("no_tool_after_limit"):
+        from backend.agent.graph.config import MAX_TOOL_RETRIES
+        limit = MAX_TOOL_RETRIES + 1
+        if len(executed_tools) > limit:
+            _fail("no_tool_after_limit", f"工具执行次数 ≤ {limit}", executed_tools, result)
+
     if expect.get("tool_content_contains"):
         contents = [_content(message) for message in result["tool_messages"]]
         if not any(expect["tool_content_contains"] in text for text in contents):

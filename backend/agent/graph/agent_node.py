@@ -5,6 +5,7 @@
 - 无 tool_calls 时解析并剥离情绪标签，追加时间后缀，情绪写入 additional_kwargs；
 - 模型支持 stream 时用 stream 聚合，使 LangGraph 的 messages 流式模式能逐 token 输出。
 '''
+import json
 from typing import Any
 
 from langchain_core.messages import (
@@ -12,9 +13,16 @@ from langchain_core.messages import (
     AIMessageChunk,
     BaseMessage,
     HumanMessage,
+    SystemMessage,
+    ToolMessage,
 )
 
 from backend.agent.context.builder import build_context
+from backend.agent.graph.config import (
+    MAX_TOOL_RETRIES,
+    TOOL_RETRY_EXHAUSTED_HINT,
+    TOOL_RETRY_EXHAUSTED_REPLY,
+)
 from backend.agent.graph.emotion import parse_emotion_tag
 from backend.agent.graph.state import AgentState
 from backend.agent.graph.tooling import get_agent_tools, select_tools_for
@@ -35,6 +43,29 @@ def _last_user_text(messages: list[BaseMessage]) -> str:
             content = message.content if isinstance(message.content, str) else str(message.content)
             return strip_user_time(content)
     return ""
+
+
+def _is_retryable_tool_error(message: ToolMessage) -> bool:
+    '''判断一条 ToolMessage 是否为结构化可重试错误（D4）'''
+    content = message.content if isinstance(message.content, str) else ""
+    if not content:
+        return False
+    try:
+        data = json.loads(content)
+    except (json.JSONDecodeError, TypeError):
+        return False
+    return isinstance(data, dict) and data.get("retryable") is True and "error_type" in data
+
+
+def _retryable_error_count(messages: list[BaseMessage]) -> int:
+    '''统计当前轮次（最近一条用户消息之后）的可重试工具错误数'''
+    count = 0
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            break
+        if isinstance(message, ToolMessage) and _is_retryable_tool_error(message):
+            count += 1
+    return count
 
 
 def _merge_chunks(chunks: list[AIMessageChunk]) -> AIMessageChunk:
@@ -106,11 +137,26 @@ class AgentNode:
         profile = state.get("memory_context") or None
         context = build_context(state, system_prompt=self.system_prompt or "", profile=profile)
 
+        # 错误自愈：本轮可重试错误超限后不再提供工具，只让人格化说明（T2 / D4）
+        retry_errors = _retryable_error_count(raw_messages)
+        over_limit = retry_errors > MAX_TOOL_RETRIES
         tools = select_tools_for(_last_user_text(raw_messages), self.tools)
+        if over_limit:
+            tools = []
+            context = [*context, SystemMessage(content=TOOL_RETRY_EXHAUSTED_HINT)]
+            logger.warning(
+                f"[graph.agent]工具重试超过上限（{retry_errors}>{MAX_TOOL_RETRIES}），"
+                "停止调用工具并转人格化说明"
+            )
+
         llm_with_tools = self.llm.bind_tools(tools) if tools else self.llm
         ai_message = to_ai_message(invoke_llm(llm_with_tools, context))
 
         tool_calls = getattr(ai_message, "tool_calls", None)
+        if tool_calls and over_limit:
+            # 模型无视“不提供工具”时强制兜底，保证工具调用有界（≤3）
+            ai_message = AIMessage(content=TOOL_RETRY_EXHAUSTED_REPLY, id=ai_message.id)
+            tool_calls = None
         if tool_calls:
             # 工具轮次不追加时间、不解析情绪，交给 ToolNode 执行；
             # 同时写入任务级临时作用域（task_brief / task_scope），回合结束由 runner 清空

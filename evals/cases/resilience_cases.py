@@ -75,4 +75,33 @@ RESILIENCE_CASES = [
             "no_tech_terms": True,
         },
     },
+    {
+        "id": "resilience_retry_exhausted_04",
+        "category": "resilience",
+        "description": "工具连续失败超限：工具调用 ≤3 次，超限后不再调用并转人格化说明",
+        "input": "帮我看看北京天气",
+        "tools": [broken_weather],
+        "scripted_steps": [
+            AIMessage(content="", tool_calls=[{
+                "name": "broken_weather", "args": {"city": "北京"}, "id": "call_boom_a",
+            }]),
+            AIMessage(content="", tool_calls=[{
+                "name": "broken_weather", "args": {"city": "北京"}, "id": "call_boom_b",
+            }]),
+            AIMessage(content="", tool_calls=[{
+                "name": "broken_weather", "args": {"city": "北京"}, "id": "call_boom_c",
+            }]),
+            AIMessage(content="", tool_calls=[{
+                "name": "broken_weather", "args": {"city": "北京"}, "id": "call_boom_d",
+            }]),
+        ],
+        "expect": {
+            "tool_message_count": 3,
+            "tool_calls_le": 3,
+            "no_tool_after_limit": True,
+            "tool_status_error": True,
+            "final_contains_any": FAILURE_EXPLANATION_KEYWORDS,
+            "no_tech_terms": True,
+        },
+    },
 ]
