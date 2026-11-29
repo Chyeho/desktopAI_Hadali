@@ -1,24 +1,14 @@
 """
 聊天机器人语音合成模块（TTS，client 表现层）
 
-P3 由根目录 chatbotTTS.py 迁移而来，逻辑未改；`.env` 改为按项目根定位
-（`utils.path_tool.get_abs_path`），避免文件移动后读不到配置。
+T4-A 改造要点（见 `5_工具治理与人格一致性/工具治理与人格一致性执行文档.md`）：
+- 单例 `TTSService` 维护 `connecting / ready / down` 状态，应用启动后台热启动；
+- 删除 edge-tts 兜底（D10）：qwen3-tts 失败即 `down`，只显示文字，不换音色；
+- 流式分段合成（D13）：按标点 / 长度阈值切句，段间严格保序播放；
+- 状态经 `/v1/chat` 请求体 `tts_status` 上报，后端只读不管理生命周期（D9）。
 
-职责：
-- 为桌宠提供语音播报能力：AI 回复完成后同步朗读回复内容
-- 服务架构（通过 .env 的 TTS_MODE 切换）：
-  - 演示模式 demo（默认）：优先 qwen3-tts（阿里云百炼，多语言混说/自定义音色），失败时 edge-tts 兜底
-  - 开发模式 dev ：仅使用 edge-tts（免费、零配置、无网络 Key 依赖）
-- 合成与播放均在独立后台线程中执行，不阻塞桌宠 UI
-
-配置项（.env）：
-- TTS_MODE                           demo / dev（默认 demo）
-- EDGE_TTS_VOICE                     兜底服务 edge-tts 音色（中文女声，安静温柔型）
-- DASHSCOPE_API_KEY                  阿里云百炼 API Key（qwen3-tts 必需）
-- DASHSCOPE_MODEL                    qwen3-tts 模型（默认 qwen3-tts-vd-2026-01-26）
-- DASHSCOPE_VOICE                    qwen3-tts 音色（内置音色或百炼声音设计音色 ID）
+合成与播放均在后台线程执行，不阻塞桌宠 UI；播放与生命周期始终在客户端。
 """
-import asyncio
 import base64
 import io
 import itertools
@@ -35,22 +25,22 @@ from utils.path_tool import get_abs_path
 # .env 位于项目根目录（按项目根定位，保证任意工作目录启动均可找到）
 _ENV_PATH = get_abs_path('.env')
 
-# 缺失 .env 时使用空配置，TTS 仍可用 edge-tts 兜底
+# 缺失 .env 时使用空配置：此时 TTS 处于 down（无 key 不合成，也不兜底）
 _ENV = load_env(_ENV_PATH, missing_ok=True)
 
 # ---- 配置常量 ----
-# TTS 运行模式：demo = 优先 qwen3-tts + edge-tts 兜底；dev = 仅 edge-tts
-TTS_MODE = _ENV.get('TTS_MODE', 'demo').strip().lower() or 'demo'
-if TTS_MODE not in ('demo', 'dev'):
-    print(f"[TTS] 警告: 未知的 TTS_MODE={TTS_MODE}，回退为 demo")
-    TTS_MODE = 'demo'
-
-EDGE_TTS_VOICE = _ENV.get('EDGE_TTS_VOICE', 'zh-CN-XiaoxiaoNeural').strip() or 'zh-CN-XiaoxiaoNeural'
-
 # 阿里云百炼 qwen3-tts（云端多语言，需 API Key）
 DASHSCOPE_API_KEY = _ENV.get('DASHSCOPE_API_KEY', '').strip()
 DASHSCOPE_MODEL = _ENV.get('DASHSCOPE_MODEL', 'qwen3-tts-vd-2026-01-26').strip() or 'qwen3-tts-vd-2026-01-26'
 DASHSCOPE_VOICE = _ENV.get('DASHSCOPE_VOICE', 'longxiaoxia_v2').strip() or 'longxiaoxia_v2'
+
+# ---- 状态常量 ----
+STATUS_CONNECTING = 'connecting'
+STATUS_READY = 'ready'
+STATUS_DOWN = 'down'
+
+# 不传状态时的默认值（服务端按 ready 处理，向后兼容）
+DEFAULT_STATUS = STATUS_READY
 
 # 不适合朗读的字符（emoji / 常见 markdown 符号），避免 TTS 读出乱码
 _UNSPEAKABLE_RE = re.compile(
@@ -63,6 +53,9 @@ _UNSPEAKABLE_RE = re.compile(
     '*`_~#'                              # markdown 强调/标题符号
     ']'
 )
+
+# 句子结束标点：命中即切分，保证“够一句”就连同标点一起送合成
+_SENTENCE_END = set('。！？!?；;\n')
 
 
 class _StreamPlayer:
@@ -186,52 +179,8 @@ class _StreamPlayer:
 
 _player = _StreamPlayer()
 
-# 会话 ID 计数器：每次播报（speak）分配一个新 ID，用于丢弃被取代的陈旧会话残留音频
+# 会话 ID 计数器：每次播报分配一个新 ID，用于丢弃被取代的陈旧会话残留音频
 _session_counter = itertools.count(1)
-
-
-# ==================== edge-tts（免费兜底，无需 Key） ====================
-
-def _speak_with_edge(text: str, session: int) -> bool:
-    """使用 edge-tts 兜底合成并播放（MP3 流式接收 → 解码 → 重采样 → 播放）"""
-    try:
-        return asyncio.run(_edge_stream(text, session))
-    except Exception as e:
-        print(f"[TTS] edge-tts 合成出错: {e}")
-        return False
-
-
-async def _edge_stream(text: str, session: int) -> bool:
-    """edge-tts 流式接收 MP3 音频块，解码为 float32 PCM 后推入播放队列"""
-    import edge_tts
-    import soundfile as sf
-    import soxr
-
-    communicate = edge_tts.Communicate(text, EDGE_TTS_VOICE)
-    mp3 = bytearray()
-    async for chunk in communicate.stream():
-        if session != _player.session:   # 会话已被取代，不再收集
-            return False
-        if chunk.get("type") == "audio":
-            mp3.extend(chunk["data"])
-    if not mp3:
-        return False
-
-    # 解码 MP3 → float32 单声道 PCM，并重采样到播放采样率
-    pcm, rate = sf.read(io.BytesIO(bytes(mp3)), dtype='float32')
-    pcm = np.asarray(pcm, dtype=np.float32)
-    if pcm.ndim > 1:
-        pcm = pcm[:, 0]
-    if rate != _StreamPlayer.SAMPLE_RATE:
-        pcm = soxr.resample(pcm, rate, _StreamPlayer.SAMPLE_RATE)
-
-    # 按 100ms 分块推入播放队列，实现边写边播
-    block = int(_StreamPlayer.SAMPLE_RATE * 0.1)
-    for i in range(0, len(pcm), block):
-        if session != _player.session:
-            break
-        _player.enqueue(pcm[i:i + block], session)
-    return True
 
 
 # ==================== qwen3-tts（阿里云百炼，云端多语言，需 API Key） ====================
@@ -245,7 +194,7 @@ def _speak_with_dashscope(text: str, session: int) -> bool:
     未配置 DASHSCOPE_API_KEY 或未安装 dashscope 库时直接返回 False（不抛异常）。
     """
     if not DASHSCOPE_API_KEY:
-        print("[TTS] 未配置 DASHSCOPE_API_KEY，跳过 qwen3-tts（请在 .env 中填写阿里云百炼 API Key）")
+        print("[TTS] 未配置 DASHSCOPE_API_KEY，跳过 qwen3-tts")
         return False
     try:
         import dashscope
@@ -354,74 +303,292 @@ def _speak_with_cosyvoice_ws(dashscope, text: str, session: int) -> bool:
     return True
 
 
-# ==================== 对外接口 ====================
+# ==================== 文本清理 / 分段 ====================
 
 def _clean_text(text: str) -> str:
     """清理不适合朗读的字符（emoji / markdown 符号）"""
     return _UNSPEAKABLE_RE.sub('', text).strip()
 
 
-def _speak_worker(text: str):
-    """后台线程：先打断上一轮播报，再按 TTS_MODE 选择合成服务"""
-    session = next(_session_counter)   # 本次播报的会话 ID（用于丢弃上一轮残留的陈旧音频）
-    _player.clear()
-    _player.begin()
-    _player.set_session(session)
-    try:
-        if TTS_MODE == 'dev':
-            # 开发模式：仅使用 edge-tts（免费、零配置）
-            _speak_with_edge(text, session)
-        else:
-            # 演示模式：优先 qwen3-tts，失败则 edge-tts 兜底
-            if not _speak_with_dashscope(text, session):
-                # 仅在会话仍有效时才走 edge-tts 兜底，避免陈旧会话重复播报
-                if session == _player.session:
-                    _speak_with_edge(text, session)
-    except Exception:
-        traceback.print_exc()
-    finally:
-        _player.end(session)
+class SegmentBuffer:
+    """流式增量 → 合成段缓冲
+
+    按句子结束标点切分；无标点时按 `max_len` 硬切，兼顾自然度与延迟（D13）。
+    `flush()` 返回剩余尾段。
+    """
+
+    def __init__(self, max_len: int = 40):
+        self.max_len = max_len
+        self._buf = ''
+
+    def push(self, delta: str) -> list[str]:
+        """追加增量文本，返回本轮可立即合成的完整段"""
+        self._buf += delta or ''
+        segments: list[str] = []
+        start = 0
+        for i, ch in enumerate(self._buf):
+            if ch in _SENTENCE_END or (i - start + 1) >= self.max_len:
+                piece = self._buf[start:i + 1].strip()
+                if piece:
+                    segments.append(piece)
+                start = i + 1
+        self._buf = self._buf[start:]
+        return segments
+
+    def flush(self) -> str:
+        """取出并清空剩余尾段（流结束时调用）"""
+        tail = self._buf.strip()
+        self._buf = ''
+        return tail
+
+    def reset(self) -> None:
+        self._buf = ''
+
+
+# 合成队列哨兵
+_END_SIGNAL = object()
+_STOP_SIGNAL = object()
+
+
+class TTSService:
+    """TTS 生命周期单例：状态机 + 热启动 + 分段流式合成
+
+    状态：connecting → ready / down；ready 合成失败即 down（不回落 edge，D10）；
+    down 状态下每次用户发消息尝试一次轻量重连。
+    """
+
+    def __init__(self):
+        self._status = STATUS_CONNECTING
+        self._last_error = ''
+        self._status_lock = threading.Lock()
+        self._buffer = SegmentBuffer()
+        self._synth_queue: queue.Queue = queue.Queue()
+        self._synth_thread = None
+        self._streaming = False
+        self._warm_started = False
+        # 致命错误（连续合成失败超阈）后停止自动重连，避免无意义重试
+        self._fatal = False
+        self._failure_count = 0
+
+    # 连续合成失败达到该阈值即视为致命错误，停止自动重连
+    FATAL_FAILURE_THRESHOLD = 3
+
+    # ---------- 状态 ----------
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @property
+    def last_error(self) -> str:
+        return self._last_error
+
+    def _set_ready(self) -> None:
+        with self._status_lock:
+            self._status = STATUS_READY
+            self._last_error = ''
+
+    def _set_down(self, reason: str, fatal: bool = False) -> None:
+        with self._status_lock:
+            self._status = STATUS_DOWN
+            self._last_error = reason
+            if fatal:
+                self._fatal = True
+        print(f"[TTS] 语音服务不可用：{reason}")
+
+    # ---------- 热启动 ----------
+    def start(self) -> None:
+        """应用启动即调用：后台线程完成重库 import 与鉴权检查，不阻塞 UI"""
+        if self._warm_started:
+            return
+        self._warm_started = True
+        threading.Thread(target=self._warmup, daemon=True, name='tts-warmup').start()
+
+    def _warmup(self) -> None:
+        if not DASHSCOPE_API_KEY:
+            self._set_down('未配置 DASHSCOPE_API_KEY')
+            return
+        try:
+            import dashscope  # noqa: F401  重库 import 预热
+        except Exception as exc:  # ImportError 或其他
+            self._set_down(f'dashscope 不可用：{exc}')
+            return
+        self._set_ready()
+
+    def _maybe_reconnect(self) -> None:
+        """down 且配置了 key 时，尝试一次轻量重连（每次用户发消息触发）"""
+        if self._fatal:
+            return
+        if self._status != STATUS_DOWN or not DASHSCOPE_API_KEY:
+            return
+        try:
+            import dashscope  # noqa: F401
+        except Exception:
+            return
+        self._set_ready()
+
+    # ---------- 合成线程 ----------
+    def _ensure_synth(self) -> None:
+        if self._synth_thread is not None and self._synth_thread.is_alive():
+            return
+        self._synth_thread = threading.Thread(
+            target=self._synth_loop, daemon=True, name='tts-synth'
+        )
+        self._synth_thread.start()
+
+    def _synth_loop(self) -> None:
+        while True:
+            item = self._synth_queue.get()
+            if item is _STOP_SIGNAL:
+                return
+            session, payload = item
+            if session != _player.session:
+                continue
+            if payload is _END_SIGNAL:
+                _player.end(session)
+                self._streaming = False
+                continue
+            if self._status != STATUS_READY:
+                continue
+            try:
+                ok = _speak_with_dashscope(payload, session)
+            except Exception:
+                traceback.print_exc()
+                ok = False
+            if ok:
+                self._failure_count = 0
+                continue
+            if session != _player.session:
+                continue
+            self._failure_count += 1
+            self._set_down(
+                'qwen-tts 合成失败',
+                fatal=self._failure_count >= self.FATAL_FAILURE_THRESHOLD,
+            )
+
+    def _enqueue(self, text: str) -> None:
+        text = _clean_text(text)
+        if not text:
+            return
+        session = _player.session
+        if session is None:
+            return
+        self._synth_queue.put((session, text))
+
+    # ---------- 对外接口 ----------
+    def begin(self) -> None:
+        """开始一轮新播报：新会话 + 重开播放器 + 清空分段缓冲"""
+        session = next(_session_counter)
+        _player.clear()
+        _player.begin()
+        _player.set_session(session)
+        self._buffer.reset()
+        self._streaming = True
+        self._ensure_synth()
+
+    def feed(self, delta: str) -> bool:
+        """喂入流式增量；返回是否被接受（down 时不接受，UI 只显示文字）"""
+        if not delta:
+            return False
+        if self._status != STATUS_READY:
+            self._maybe_reconnect()
+            if self._status != STATUS_READY:
+                return False
+        if not self._streaming:
+            self.begin()
+        for segment in self._buffer.push(delta):
+            self._enqueue(segment)
+        return True
+
+    def flush(self) -> None:
+        """流结束：合成尾段并结束本轮播放"""
+        if not self._streaming:
+            return
+        tail = self._buffer.flush()
+        if tail:
+            self._enqueue(tail)
+        session = _player.session
+        if session is not None:
+            self._synth_queue.put((session, _END_SIGNAL))
+
+    def speak(self, text: str) -> None:
+        """播报一段完整文本（非阻塞）：内部分句后按顺序合成"""
+        text = _clean_text(text)
+        if not text:
+            return
+        if self._status != STATUS_READY:
+            self._maybe_reconnect()
+            if self._status != STATUS_READY:
+                return
+        self.begin()
+        for segment in self._buffer.push(text):
+            self._enqueue(segment)
+        self.flush()
+
+    def stop(self) -> None:
+        """立即停止当前语音播报并清空未合成内容"""
+        next(_session_counter)   # 使进行中的会话立即失效
+        _player.clear()
+        self._buffer.reset()
+        self._streaming = False
+        self._drain_queue()
+
+    def _drain_queue(self) -> None:
+        while True:
+            try:
+                self._synth_queue.get_nowait()
+            except queue.Empty:
+                return
+
+
+# 模块级单例（应用启动后调用 start() 热启动）
+_service = TTSService()
+
+
+def status() -> str:
+    """当前 TTS 状态：connecting / ready / down"""
+    return _service.status
+
+
+def start() -> None:
+    """应用启动热启动（幂等、非阻塞）"""
+    _service.start()
+
+
+def begin() -> None:
+    _service.begin()
+
+
+def feed(delta: str) -> bool:
+    return _service.feed(delta)
+
+
+def flush() -> None:
+    _service.flush()
 
 
 def speak(text: str) -> None:
-    """播报一段文本（非阻塞）。
-
-    服务链由 TTS_MODE 决定：demo = qwen3-tts → edge-tts 兜底；dev = 仅 edge-tts。
-    若正在播报上一段内容会先打断；合成与播放均在独立后台线程中执行，不阻塞桌宠 UI。
-    """
-    text = _clean_text(text)
-    if not text:
-        return
-    threading.Thread(target=_speak_worker, args=(text,), daemon=True, name='tts-speak').start()
+    _service.speak(text)
 
 
 def stop() -> None:
-    """立即停止当前语音播报"""
-    next(_session_counter)   # 使进行中的会话立即失效（其后续合成的音频块将被丢弃）
-    _player.clear()
+    _service.stop()
 
 
 def _main_test() -> None:
-    """按当前 TTS_MODE 播放一段中英混说测试文本，验证服务链路
+    """播放一段中英混说测试文本，验证 qwen3-tts 链路
 
     用法：python -m client.voice.tts
     """
     import time
     text = "你好呀，我是你的 AI 助手哈达莉。This is a mixed language test, 中英混说也可以很自然。今天天气不错，要一起喝杯咖啡吗？"
     print("=" * 60)
-    print(f"[TTS] 当前模式: {TTS_MODE}（demo=优先 qwen3-tts，dev=仅 edge-tts）")
     print(f"[TTS] qwen3-tts 模型: {DASHSCOPE_MODEL}，音色: {DASHSCOPE_VOICE}")
-    print(f"[TTS] edge-tts 音色: {EDGE_TTS_VOICE}")
     print(f"[TTS] 测试文本: {text}")
-    if TTS_MODE == 'demo' and not DASHSCOPE_API_KEY:
-        print("[TTS] 警告：演示模式但未配置 DASHSCOPE_API_KEY，将仅使用 edge-tts")
-    print("=" * 60)
-
+    start()
+    time.sleep(0.5)
+    print(f"[TTS] 当前状态: {status()}")
     speak(text)
-    time.sleep(0.5)   # 等待播放线程启动
-    thread = _player._thread
-    if thread and thread.is_alive():
-        thread.join(timeout=90)
+    time.sleep(0.5)
     print("[TTS] 测试结束")
 
 
