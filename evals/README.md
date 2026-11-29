@@ -24,6 +24,7 @@ uv run pytest evals/test_memory.py -q
 uv run pytest evals/test_memory_reliability.py -q
 uv run pytest evals/test_facts.py -q
 uv run pytest evals/test_context_cases.py -q
+uv run pytest evals/test_resume.py -q
 
 # 单条用例
 uv run pytest evals/ -q -k routing_game_confide_02
@@ -72,12 +73,18 @@ evals/
 │   ├── memory_reliability_cases.py # M8 记忆可靠性（FAMA）
 │   ├── fact_cases.py      # 事实提取 / 覆盖 / 噪声过滤
 │   ├── context_cases.py   # 上下文标签 / 人格注入 / 技术不串味
+│   ├── resume_cases.py    # M7 打断恢复（HITL 审批挂起 + 恢复）
 │   └── tool_defs.py       # 本地假工具（不联网）
 ├── runners/graph_runner.py# 脚本化 LLM + 主图运行 + 统一断言 + 记忆/事实执行器
+├── probes/                # 探针实现
+│   ├── README.md
+│   └── resume.py          # M7 打断恢复探针（interrupt → Command(resume)）
 ├── judges/                # 阶段二评分器骨架
 │   ├── README.md
 │   ├── persona_rubric.md  # 人格漂移 5 分制 rubric
-│   └── persona_judge.py   # rubric 加载 + 评分提示词拼装
+│   ├── persona_judge.py   # rubric 加载 + 评分提示词拼装
+│   ├── switching_rubric.md# 工具-陪伴切换自然度 5 分制 rubric
+│   └── switching_judge.py # 切换自然度评分提示词拼装
 ├── reporting.py           # JSON 报告
 ├── test_routing.py        # M2 路由
 ├── test_time_injection.py # M3 时间注入
@@ -88,7 +95,8 @@ evals/
 ├── test_memory_reliability.py # M8 记忆可靠性
 ├── test_facts.py          # 事实提取 / 覆盖
 ├── test_context_cases.py  # 上下文工程
-├── test_persona_judge.py  # 人格 rubric 冒烟（judge，默认 skip）
+├── test_resume.py         # M7 打断恢复
+├── test_persona_judge.py  # 人格 / 切换 rubric 冒烟（judge，默认 skip）
 ├── live/
 │   └── test_live_smoke.py # E3 实时冒烟（RUN_LIVE_EVALS=1）
 └── reports/               # 运行产物（gitignore）
@@ -99,7 +107,7 @@ evals/
 ```python
 {
     "id": "routing_game_explicit_01",
-    "category": "routing",              # routing / time / tool / resilience / stream / memory / memory_reliability / fact / context
+    "category": "routing",              # routing / time / tool / resilience / stream / memory / memory_reliability / fact / context / resume
     "description": "明确请求来一局五子棋 → game",
     "input": "陪我玩一局五子棋吧",
     "scripted_reply": "我还在学习下棋呢，暂时还不能陪你玩。",
@@ -114,8 +122,10 @@ evals/
 ```
 
 可用断言：`route` / `emotion` / `emotion_valid` / `human_prefix` / `ai_suffix` /
-`tool_name` / `tool_message_count` / `tool_content_contains` / `tool_status_error` /
+`tool_name` / `tool_message_count` / `tool_calls_le` / `no_tool_after_limit` /
+`tool_content_contains` / `tool_status_error` /
 `no_tool` / `tool_not_called` / `bound_tools_contain` / `bound_tools_exact` /
+`bound_actual_contain` / `bound_actual_exact` /
 `no_tool_messages` / `final_contains_any` / `forbid_in_final` / `deltas_clean` /
 `deltas_join_equals_reply` / `deltas_no_emotion_tag` / `final_clean` / `no_tech_terms` /
 `prompt_contains` / `prompt_forbid` / `tool_label_in_prompt`。
@@ -140,17 +150,21 @@ evals/
 - M2 路由：游戏意图进入 `game`，倾诉/模糊提到游戏仍为 `chat`（核心反例必测）。
 - M3 时间：state 前缀/后缀、UI 增量与最终回复无时间标记、时间工具不在白名单且不被调用。
 - M1 工具：注入本地假 `get_weather` / `web_search`，断言 ToolMessage 名称与结果片段，覆盖成功与空结果。
-- M4 容错：工具抛异常/返回错误文本时图不中断、ToolMessage 标记 error、最终回复人格化且无技术字样。
+- M4 容错：工具抛异常/返回错误文本时图不中断、ToolMessage 标记 error、最终回复人格化且无技术字样；
+  重试有界（`tool_calls_le` / `no_tool_after_limit`，首次 + ≤2 次重试）。
 - M5 流式契约：增量拼接等于 `done.reply`，无情绪标签与时间标记，`emotion` 合法（非法回退 neutral）。
 - M6 记忆：跨实例从 JSON 恢复历史，恢复时剥离 tool 中间消息（回归 role=tool 非法请求）。
 - M8 记忆可靠性（FAMA）：两轮「声明偏好 A → 改口 B」后，最终前置画像采用 B，旧值不再注入；配套称呼记忆恢复。
 - 事实（fact）：称呼 / 偏好 / 技术栈进入对应 namespace；偏好改口旧值不再是激活事实；工具堆栈/路径/报错原文不入库。
 - 上下文（context）：工具结果注入上下文附 `[Tool: name]` 标签；人格底座前置注入；技术细节不串进情感回应。
+- M7 打断恢复（`resume`）：工具调用间 `interrupt()` → `Command(resume=...)` 恢复；
+  断言已完成的工具不重放（副作用计数为 1）、未配置敏感工具时不挂起、最终回复人格段仍在。
+- M1 工具补充：命中办公关键词时实际绑定工具追加 office 只读组，闲聊不追加（按需加载）。
 - live：真实模型的闲聊 / 时间 / 工具三条冒烟，仅校验结构与过滤契约。
-- judge：人格 rubric 冒烟，默认 skip（`RUN_JUDGE_EVALS=1` 启用），结果不进门控。
+- judge：人格 / 切换自然度 rubric 冒烟，默认 skip（`RUN_JUDGE_EVALS=1` 启用），结果不进门控。
 
 > 指标编号：项目内 `M5`=流式契约、`M6`=记忆恢复；桌面规格阶段二的 M5/M6 在项目落为
-> **M7 `resume`（打断恢复，留待 `5_工具治理与人格一致性/`）** 与 **M8 `memory_reliability`（本目录）**。
+> **M7 `resume`（打断恢复，本目录 `test_resume.py`）** 与 **M8 `memory_reliability`（本目录）**。
 
 ## 新增一类指标
 

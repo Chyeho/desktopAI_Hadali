@@ -45,7 +45,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 
 ## 测试文件清单
 
-共 **27 个测试文件、368 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图与 L2 记忆 / 上下文装配。
+共 **32 个测试文件、392 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图、L2 记忆 / 上下文装配、HITL 审批、工具自愈、办公工具、MCP 懒加载与环境状态注入。
 
 | 测试文件 | 被测模块 | 用例数 | 覆盖要点 |
 | --- | --- | ---: | --- |
@@ -69,7 +69,12 @@ uv run pytest tests/ --cov --cov-report=term-missing
 | `test_weather.py` | `backend/agent/tools/weather.py` | 17 | 天气/风向中文映射、`get_weather` mock 网络请求的成功/回退/异常分支 |
 | `test_web_search.py` | `backend/agent/tools/web_search.py` | 13 | `_strip_tags`、`web_search` mock Bing 搜索的成功/无结果/异常分支 |
 | `test_live2d_behavior.py` | `client/live2d_behavior.py` | 28 | 鼠标归一化/限幅、平滑收敛、状态机迁移、随机动作间隔与去重 |
-| `test_tts.py` | `chatbotTTS.py` | 21 | `_clean_text`、配置默认值、`speak` 空文本、`_StreamPlayer` 会话丢弃 |
+| `test_tts.py` | `client/voice/tts.py` | 16 | `_clean_text`、`_StreamPlayer` 会话丢弃、状态机（connecting/ready/down）、分段切分、down 不合成、致命错误停止重连 |
+| `test_approval.py` | `backend/agent/graph/approval.py` | 6 | 敏感工具审批：批准执行 / 拒绝不执行 / 改参执行 / 恢复不重放 / 未配置名单透传 |
+| `test_retry.py` | `backend/agent/graph/agent_node.py` | 5 | 结构化工具错误、重试上限（首次 + 2 次）、超限不调用工具、人格化兜底、错误不进历史镜像 |
+| `test_office_tools.py` | `backend/agent/tools/notes.py` | 5 | 笔记列表/读取、缺失文件、路径穿越拦截、默认临时目录 |
+| `test_mcp_lazy.py` | `backend/agent/graph/tooling.py` | 7 | 目录缓存不启进程、桩工具可重试错误、就绪转发、单服务只加载一次、致命错误、建图不同步加载 |
+| `test_env_status.py` | `backend/agent/context/builder.py`、`runner.py` | 6 | TTS down / MCP loading 提示词约束、状态注入、不写 JSON 镜像 |
 | `test_factory.py` | `backend/model_factory/factory.py` | 9 | `ChatModelFactory` 参数传递、`EmbeddingModelFactory` 桩、抽象基类 |
 | `test_server_api.py` | `backend/api/` | 22 | 健康检查、SSE 事件顺序、流式与一次性降级、错误映射、鉴权 |
 | `test_session.py` | `backend/core/session.py` | 12 | session_id 校验、agent 惰性创建、按会话锁隔离 |
@@ -83,6 +88,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 
 - **对话历史隔离**：`test_history.py` / `test_graph_flow.py` / `evals/` 均使用 `tmp_path` 临时历史文件，不读写真实的 `chat_history/`。
 - **图引擎缓存**：`test_graph_tooling.py` 每个用例前后清空 `_agent_tools` 缓存，并把 `MCP_CONFIG_PATH` 指向 `tmp_path` 下不存在的文件，保证不读取本地真实 MCP 配置、不发起网络请求。
+- **MCP 目录隔离**：`test_mcp_lazy.py` / `evals/conftest.py` 把 `MCP_CATALOG_PATH` 指向 `tmp_path`，避免读取真实 `config/mcp_catalog.json` 影响工具列表断言。
 - **归档代码隔离**：`archive/legacy_multi_mode/` 通过 `norecursedirs = ["archive"]` 排除，避免旧模块导入失败影响测试。
 
 ### Mock 外部依赖
@@ -106,7 +112,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 ## 测试结果
 
 ```
-368 passed in 86.32s
+392 passed
 ```
 
 环境：Windows + Python 3.13 + uv 管理依赖。
@@ -116,9 +122,9 @@ uv run pytest tests/ --cov --cov-report=term-missing
 platform win32 -- Python 3.13.x, pytest-9.x, pluggy-1.x
 rootdir: .../desktopAI_Hadali
 configfile: pyproject.toml: [tool.pytest.ini_options]
-collected 368 items
+collected 392 items
 
-======================= 368 passed in 86.32s =======================
+======================= 392 passed =======================
 ```
 
 

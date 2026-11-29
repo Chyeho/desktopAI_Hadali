@@ -23,6 +23,7 @@
 | GET | `/v1/health` | 探活、取版本与模型名 | `application/json` |
 | POST | `/v1/chat` | **一轮对话**（核心接口） | `text/event-stream`（SSE） |
 | POST | `/v1/interrupt` | 打断当前轮（尽力而为） | `application/json` |
+| POST | `/v1/approval` | 敏感工具审批结果（独立通道，非取消流） | `application/json` |
 
 **所有端点（含 `/v1/health`）**都经过同一个 token 依赖校验；服务端设置了 `HADALI_TOKEN` 时，缺少或不匹配都返回 HTTP 401。
 
@@ -104,6 +105,37 @@
 
 > 客户端实现：先起一个后台线程 POST 本接口，再本地 `response.close()`。两者互不阻塞，服务端不可达也不影响打断。
 
+### 3.1 配套通道：`POST /v1/approval`
+
+敏感工具审批结果的回传通道，**独立于 `/v1/chat` 的事件流**（审批不能走取消流，否则挂起状态丢失）。
+服务端在敏感工具前通过 `langgraph.types.interrupt()` 挂起本轮，客户端收到 `approval.request` 事件后调用本接口恢复。
+
+**请求体**
+
+```json
+{
+  "session_id": "default",
+  "approved": true,
+  "modified_args": { "path": "notes/meeting.md" }
+}
+```
+
+| 字段 | 类型 | 必填 | 默认 | 约束与语义 |
+| --- | --- | --- | --- | --- |
+| `session_id` | string | 否 | `"default"` | 同 `/v1/chat`，正则 `^[A-Za-z0-9_-]{1,64}$` |
+| `approved` | bool | 是 | — | `true` 按原参数执行；`false` 拒绝，本轮工具不执行 |
+| `modified_args` | object \| null | 否 | `null` | 改参执行；仅 `approved=true` 时生效，会与原参数浅合并 |
+
+**响应 200**
+
+```json
+{ "ok": true, "approved": true }
+```
+
+> 当前 `SENSITIVE_TOOLS` 为空集合（本期无敏感工具），因此服务端不会真正进入挂起分支；
+> 恢复链路（`interrupt → Command(resume=...)`）由单测 `tests/test_approval.py` 与评测 M7 `evals/test_resume.py` 覆盖。
+> 本期该端点只做请求校验与确认（合同占位），后续接入真实恢复时不改变请求/响应结构。
+
 ---
 
 ## 4. `POST /v1/chat`（核心）
@@ -122,7 +154,8 @@
 ```json
 {
   "session_id": "default",
-  "text": "今天北京天气怎么样？"
+  "text": "今天北京天气怎么样？",
+  "tts_status": "ready"
 }
 ```
 
@@ -130,6 +163,7 @@
 | --- | --- | --- | --- | --- |
 | `session_id` | string | 否 | `"default"` | 正则 `^[A-Za-z0-9_-]{1,64}$`（防路径穿越）；决定对话历史文件与串行锁 |
 | `text` | string | 是 | — | 最短 1；用户输入原文 |
+| `tts_status` | string | 否 | `"ready"` | 客户端语音状态：`connecting` / `ready` / `down`；`down` 时服务端在提示词中注入「语音不可用，不要引导用户听说」约束 |
 
 **响应头**
 
@@ -175,6 +209,7 @@ data: <单行 JSON>
 | `tool.result` | `name: string`、`ok: boolean`、`duration_ms: number` | 与 `tool.call` 成对出现 | 同上 |
 | `turn.end` | `reply: string`、`emotion: string`、`latency_ms: number`、`first_event_ms: number` | 成功路径最后一帧业务事件 | 播报语音、记录指标 |
 | `error` | `code: string`、`message: string`、`retryable: boolean` | 任意异常 | 显示错误；**本轮不播报** |
+| `approval.request` | `thread_id: string`、`tool: string`、`args: object`、`reason: string` | 敏感工具执行前挂起时 | 弹审批框；结果通过 `POST /v1/approval` 回传。**本期不发送**（`SENSITIVE_TOOLS` 为空） |
 | `audio.start` / `audio.delta` / `audio.end` | 见 §6 | **本期不发送**（模型已定义） | 收到可忽略 |
 
 详细模型：
@@ -189,6 +224,7 @@ class ToolCallEvent(BaseEvent):    name: str; args: dict
 class ToolResultEvent(BaseEvent):  name: str; ok: bool; duration_ms: float
 class TurnEndEvent(BaseEvent):     reply: str; emotion: str; latency_ms: float; first_event_ms: float = 0.0
 class ErrorEvent(BaseEvent):       code: str; message: str; retryable: bool
+class ApprovalRequestEvent(BaseEvent): thread_id: str = ""; tool: str; args: dict = {}; reason: str = ""
 ```
 
 ### 4.5 成功路径时序
@@ -392,3 +428,4 @@ HADALI_SERVER_READY {"port": 1864}
 | --- | --- | --- |
 | 2026-11-19 | v1 | 首版：整理 HTTP + SSE 接口、事件模型、错误码、并发与演进规则 |
 | 2026-11-23 | v1（兼容修订） | 移除多模式：删除 `/v1/modes`、`/v1/mode` 与 `ChatRequest.mode`；`turn.start.mode` 保留字段并固定为 `"emotion"`；后端路径由 `server/` 迁至 `backend/` |
+| 2026-11-29 | v1（兼容新增） | 新增 `POST /v1/approval`（敏感工具审批回传）、`ChatRequest.tts_status`（客户端语音状态上报）、`approval.request` 事件模型；`/v1/chat` 行为补充 MCP 懒加载等待提示（工具错误正文 `tool_loading`，可重试） |

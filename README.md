@@ -7,12 +7,15 @@
 - Live2D 桌宠形象，随窗口等比缩放
 - 流式对话：回复逐 token 显示，支持思考中打断
 - LangGraph 陪伴主图：感知门控（游戏请求进入占位子图，其余进入陪伴 agent）+ ReAct 工具循环
-- 内置工具：天气查询 / 联网搜索；可选接入 MCP 工具（未配置自动降级）
+- 内置工具：天气查询 / 联网搜索 / 办公只读工具（按关键词挂载）；可选接入 MCP 工具（目录缓存 + 异步懒加载，未配置自动降级）
+- 工具治理：敏感工具 HITL 审批（`interrupt` + `Command(resume)`，白名单预留）、结构化工具错误 + 有限次（≤2）自愈重试
 - 时间感知：消息自动附加时间戳，UI 展示保持干净文本
 - 对话历史持久化：MemorySaver 维持多轮上下文，JSON 镜像保证重启后仍记得之前的对话
 - 分层记忆：L3 会话热缓存 + L2 结构化事实库（`chat_history/facts.json`），偏好改口自动覆盖旧值（遗忘感知）
 - 上下文装配器：人格 + 画像前置、关系摘要中段、最近对话/工具后缀；超预算按优先级裁剪，人格底座永不裁剪
 - 工具上下文提炼归档：工具结果加 `[Tool: name]` 标签并截断，只有价值事实写入 L2，原始日志不污染记忆
+- 语音播报：qwen3-tts 单例状态机（`connecting/ready/down`）+ 分段流式合成；失败只出文字，不回落其他音色
+- 环境感知：客户端随请求上报 `tts_status`，后端结合 MCP 加载状态注入提示词，以人格化语言解释「声音 / 工具暂不可用」
 - 情感动画：10 种情感标签映射到 6 组 HiYori 动作，播完平滑回到常态
 - Live2D 自然表现：眼睛/头部跟随鼠标，空闲 8~15 秒随机播放动作组，AI 表情动作始终优先
 - 半透明聊天框，支持拖拽窗口、滚轮缩放；右键菜单可最小化到托盘或退出
@@ -26,7 +29,7 @@
   - `client/main.py`     客户端入口：初始化 OpenGL → 启动后端并等待就绪 → 显示窗口
   - `client/ui/`         ChatBox（三态聊天框）/ Live2DWidget（渲染与表情）/ ImageWindow（主窗口）
   - `client/transport/`  Transport 接口 + SseWorker(QThread) + SSE 事件解析
-  - `client/voice/tts.py` 语音合成（qwen3-tts / edge-tts）
+  - `client/voice/tts.py` 语音合成（qwen3-tts 单例 + 分段流式）
   - `client/emotion_map.py` 情感 → 动作组映射与播放
   - `client/server_launcher.py` 后端探活、自动拉起与退出清理
 - `backend/`             后端（无 GUI）
@@ -73,11 +76,7 @@ API_KEY=sk-你的llm密钥
 BASE_URL=https://api.deepseek.com/v1
 MODEL=deepseek-chat
 
-# 2. 语音合成（TTS）
-# TTS_MODE=demo：优先 qwen3-tts，失败时 edge-tts 兜底；dev：仅 edge-tts
-TTS_MODE=demo
-EDGE_TTS_VOICE=zh-CN-XiaoxiaoNeural
-# 阿里云百炼 qwen3-tts（可选，demo 模式优先使用）
+# 2. 语音合成（TTS，qwen3-tts 单源；未配置则只显示文字）
 DASHSCOPE_API_KEY=sk-你的阿里云密钥
 DASHSCOPE_MODEL=qwen3-tts-vd-2026-01-26
 DASHSCOPE_VOICE=音色ID
@@ -86,14 +85,15 @@ DASHSCOPE_VOICE=音色ID
 说明：
 
 - `API_KEY` / `BASE_URL` / `MODEL` 为必填，默认 DeepSeek。
-- `TTS_MODE=demo` 需 `DASHSCOPE_API_KEY`，失败自动兜底 edge-tts；`dev` 模式只用 edge-tts（免费、零配置）。
+- TTS 仅使用 `DASHSCOPE_API_KEY` 对应的 qwen3-tts；未配置或合成失败时状态转为 `down`，只显示文字并由提示词驱动人格化说明，不回落其他音色。
 - 其余可选环境变量：
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `HADALI_TOKEN` | 空 | 后端接口校验 token；未配置仅建议本机使用 |
-| `MCP_CONFIG_PATH` | `config/mcp_servers.json` | MCP 配置文件路径 |
-| `MCP_LOAD_TIMEOUT` | `30` | 单个 MCP 服务加载超时（秒） |
+| `MCP_CONFIG_PATH` | `config/mcp_servers.json` | MCP 配置文件路径（生成工具目录用） |
+| `MCP_CATALOG_PATH` | `config/mcp_catalog.json` | MCP 工具目录缓存路径（运行时生成，已 gitignore） |
+| `MCP_LOAD_TIMEOUT` | `30` | 单个 MCP 服务后台加载超时（秒） |
 
 ### 3. MCP 配置（非强制）
 
@@ -134,8 +134,8 @@ DASHSCOPE_VOICE=音色ID
    }
    ```
 
-3. 重启后端（重开客户端即可）。配置只在构建 agent 工具时读取并缓存；MCP 工具在**第一条消息**时加载，首轮可能稍慢。
-4. 验证日志出现 `[graph.tooling]MCP 服务 filesystem 工具：['filesystem_read_file', ...]`，工具名带服务名前缀。
+3. 重启后端（重开客户端即可）。启动时只读取配置生成工具目录（`config/mcp_catalog.json`），**不启动子进程**；模型首次调用某服务工具时才在后台拉起并握手，加载期间返回可重试提示，就绪后同一进程内复用。
+4. 验证日志出现 `[graph.tooling]MCP 服务 filesystem 进入后台加载` 与 `MCP 服务 filesystem 就绪：['filesystem_read_file', ...]`，工具名带服务名前缀。
 5. 对话中直接描述任务，或点名“用 context7 查一下这个库的文档”。
 
 注意事项：
@@ -182,8 +182,8 @@ DASHSCOPE_VOICE=音色ID
    uv run pytest evals/live -m live -q  # 实时冒烟（需 .env 配置 API_KEY）
    ```
 
-   `tests/` 覆盖模块逻辑，`evals/` 覆盖路由/工具/时间/容错/流式/记忆/事实/上下文等行为回归
-   （默认 30 条确定性 + 3 条 live skip + 1 条 judge skip），
+   `tests/` 覆盖模块逻辑（392 条），`evals/` 覆盖路由/工具/时间/容错/流式/记忆/事实/上下文/打断恢复等行为回归
+   （默认 35 条确定性 + 3 条 live skip + 2 条 judge skip），
    `bench/` 用真实模型统计延迟与工具调用率，三者分工详见 [评测说明](evals/README.md)。
 
 > 后端按 `session_id` 隔离历史（桌面端默认 `default`）。
