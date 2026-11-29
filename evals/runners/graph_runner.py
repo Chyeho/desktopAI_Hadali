@@ -14,10 +14,12 @@ from langchain_core.messages import (
     AIMessageChunk,
     BaseMessage,
     HumanMessage,
+    SystemMessage,
     ToolMessage,
 )
 
 from backend.agent.history import HistoryStore
+from backend.agent.memory import FactStore
 from backend.agent.expression_driver import VALID_EMOTIONS
 from backend.agent.graph.emotion import parse_emotion_tag
 from backend.agent.graph.main_graph import build_main_graph
@@ -161,8 +163,25 @@ def run_case(case: dict) -> dict:
         "tool_messages": tool_messages,
         "tool_names": [getattr(tool, "name", "") for tool in tools],
         "deltas": deltas,
+        # 最后一次送入模型的完整上下文（含人格/画像/工具标签），供上下文断言
+        "last_prompt": "\n".join(_content(m) for m in llm.calls[-1]) if llm.calls else "",
         "elapsed_ms": elapsed_ms,
     }
+
+
+def _active_facts(store: FactStore | None) -> list[dict]:
+    '''把事实库当前生效记录裁剪为断言友好的轻量字典列表'''
+    if store is None:
+        return []
+    return [
+        {
+            "namespace": record["namespace"],
+            "key": record["key"],
+            "value": str(record["value"]),
+            "version": record["version"],
+        }
+        for record in store.list()
+    ]
 
 
 def run_memory_case(case: dict, history_file: str) -> dict:
@@ -211,6 +230,43 @@ def run_memory_case(case: dict, history_file: str) -> dict:
             1 for m in injected
             if isinstance(m, AIMessage) and getattr(m, "tool_calls", None)
         ),
+        # L2 事实与前置上下文（人格 + 画像），用于 M8 记忆可靠性断言
+        "facts": _active_facts(second_agent.fact_store),
+        "system_contents": [_content(m) for m in injected if isinstance(m, SystemMessage)],
+        "elapsed_ms": 0.0,
+    }
+
+
+def run_fact_case(case: dict, history_file: str) -> dict:
+    '''执行一条事实提取用例：多轮对话后读取 L2 事实库
+
+    用例字段：
+        turns  : 依次发给 agent 的用户文本
+        steps  : ScriptedLLM 的 AIMessage / str 序列（覆盖所有轮次的模型调用）
+    返回结果额外带 ``facts``，供 ``facts_contain`` / ``facts_forbid`` 断言。
+    '''
+    tools = _resolve_tools(case)
+    llm = ScriptedLLM(case.get("steps") or [])
+    agent = CompanionGraphAgent(
+        graph=_build_graph(llm, tools), history_file=history_file
+    )
+    session_id = case.get("session_id") or f"eval-fact-{uuid.uuid4().hex}"
+    for text in case.get("turns") or []:
+        agent.chat(text, session_id=session_id)
+
+    return {
+        "case_id": case["id"],
+        "category": case.get("category", "unknown"),
+        "input": " / ".join(case.get("turns") or []),
+        "reply": "",
+        "emotion": "",
+        "route": None,
+        "facts": _active_facts(agent.fact_store),
+        "messages": [],
+        "tool_messages": [],
+        "tool_names": [getattr(tool, "name", "") for tool in tools],
+        "deltas": [],
+        "last_prompt": "",
         "elapsed_ms": 0.0,
     }
 
@@ -340,6 +396,55 @@ def assert_expect(result: dict, expect: dict) -> None:
     if expect.get("restored_no_tool_calls"):
         if result.get("restored_tool_call_count"):
             _fail("restored_no_tool_calls", 0, result.get("restored_tool_call_count"), result)
+
+    # ---- L2 事实断言（检查提炼结果，而非原始日志）----
+    facts = result.get("facts") or []
+    if expect.get("facts_contain"):
+        for item in expect["facts_contain"]:
+            namespace, key, value = item
+            matched = any(
+                fact["namespace"] == namespace
+                and fact["key"] == key
+                and value in fact["value"]
+                for fact in facts
+            )
+            if not matched:
+                _fail("facts_contain", item, facts, result)
+
+    if expect.get("facts_forbid"):
+        joined = "\n".join(f"{fact['key']}={fact['value']}" for fact in facts)
+        for term in expect["facts_forbid"]:
+            if term in joined:
+                _fail("facts_forbid", f"事实库不含 {term}", joined, result)
+
+    # ---- 前置上下文断言（人格 + 画像，用于 M8 / 人格守护）----
+    system_context = "\n".join(result.get("system_contents") or [])
+    if expect.get("system_context_contains"):
+        for term in expect["system_context_contains"]:
+            if term not in system_context:
+                _fail("system_context_contains", term, system_context, result)
+
+    if expect.get("system_context_forbid"):
+        for term in expect["system_context_forbid"]:
+            if term in system_context:
+                _fail("system_context_forbid", f"前置上下文不含 {term}", system_context, result)
+
+    # ---- 送入模型的上下文断言（工具标签 / 人格注入）----
+    last_prompt = result.get("last_prompt", "")
+    if expect.get("prompt_contains"):
+        for term in expect["prompt_contains"]:
+            if term not in last_prompt:
+                _fail("prompt_contains", term, last_prompt, result)
+
+    if expect.get("prompt_forbid"):
+        for term in expect["prompt_forbid"]:
+            if term in last_prompt:
+                _fail("prompt_forbid", f"上下文不含 {term}", last_prompt, result)
+
+    if expect.get("tool_label_in_prompt"):
+        for name in expect["tool_label_in_prompt"]:
+            if f"[Tool: {name}]" not in last_prompt:
+                _fail("tool_label_in_prompt", f"[Tool: {name}]", last_prompt, result)
 
 
 def run_with_retry(case: dict, runner=None) -> tuple[dict, int]:

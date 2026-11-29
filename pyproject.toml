@@ -37,6 +37,7 @@ pythonpath = ["."]
 norecursedirs = ["archive"]
 markers = [
     "live: 需要真实模型与网络的实时冒烟（RUN_LIVE_EVALS=1）",
+    "judge: LLM-as-Judge 质量评分用例（默认跳过，RUN_JUDGE_EVALS=1 启用）",
 ]
 
 # 国内镜像源配置（替换默认源）

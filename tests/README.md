@@ -45,7 +45,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 
 ## 测试文件清单
 
-共 **24 个测试文件、321 条用例**，覆盖纯逻辑模块、后端 API 与 LangGraph 陪伴主图。
+共 **27 个测试文件、368 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图与 L2 记忆 / 上下文装配。
 
 | 测试文件 | 被测模块 | 用例数 | 覆盖要点 |
 | --- | --- | ---: | --- |
@@ -62,7 +62,10 @@ uv run pytest tests/ --cov --cov-report=term-missing
 | `test_graph_perception.py` | `backend/agent/graph/perception.py` | 10 | FakeJev 路由、0.7 阈值边界、关键词兜底、时间前缀剥离 |
 | `test_graph_emotion.py` | `backend/agent/graph/emotion.py` | 13 | 情绪标签解析、跨 token 过滤、非法标签回退 |
 | `test_graph_tooling.py` | `backend/agent/graph/tooling.py` | 23 | 工具装配、时间工具剔除、MCP 配置读取（含 BOM）/逐服务加载/单服务失败与超时隔离/超时覆盖、异步工具同步包装 |
-| `test_graph_flow.py` | `backend/agent/graph/` | 20 | 主图 chat/game 分支、工具循环、流式 token、多轮与 JSON 镜像、时间注入与时间戳清除、工具中间消息剥离 |
+| `test_graph_flow.py` | `backend/agent/graph/` | 22 | 主图 chat/game 分支、工具循环、流式 token、多轮与 JSON 镜像、时间注入与时间戳清除、工具中间消息剥离、任务级作用域 |
+| `test_memory_store.py` | `backend/agent/memory/store.py`、`profile.py` | 18 | `FactStore` 读写/持久化/去重/覆盖与版本、namespace 隔离、文件损坏降级、画像加载与稳定渲染、runner 回合提炼与改口覆盖 |
+| `test_memory_facts.py` | `backend/agent/memory/facts.py` | 12 | 规则提取（称呼/偏好/日期/技术栈）、疑问句与误报边界、工具结果事实与噪声过滤、去重与置信度阈值 |
+| `test_context_assembly.py` | `backend/agent/context/` | 15 | Token 估算、工具标签与截断、按优先级裁剪（工具→旧对话→关系细节）、人格永不裁剪、三段装配与向后兼容、前置段跨轮稳定 |
 | `test_weather.py` | `backend/agent/tools/weather.py` | 17 | 天气/风向中文映射、`get_weather` mock 网络请求的成功/回退/异常分支 |
 | `test_web_search.py` | `backend/agent/tools/web_search.py` | 13 | `_strip_tags`、`web_search` mock Bing 搜索的成功/无结果/异常分支 |
 | `test_live2d_behavior.py` | `client/live2d_behavior.py` | 28 | 鼠标归一化/限幅、平滑收敛、状态机迁移、随机动作间隔与去重 |
@@ -103,7 +106,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 ## 测试结果
 
 ```
-321 passed in 53.62s
+368 passed in 86.32s
 ```
 
 环境：Windows + Python 3.13 + uv 管理依赖。
@@ -113,35 +116,11 @@ uv run pytest tests/ --cov --cov-report=term-missing
 platform win32 -- Python 3.13.x, pytest-9.x, pluggy-1.x
 rootdir: .../desktopAI_Hadali
 configfile: pyproject.toml: [tool.pytest.ini_options]
-collected 321 items
+collected 368 items
 
-tests/test_config_handler.py ......                                [ 2%]
-tests/test_env_utils.py .....                                      [ 3%]
-tests/test_expression_driver.py ................                   [ 8%]
-tests/test_facade_engine.py .....                                  [10%]
-tests/test_factory.py .........                                    [13%]
-tests/test_graph_emotion.py .............                          [17%]
-tests/test_graph_flow.py ....................                      [23%]
-tests/test_graph_perception.py ..........                          [26%]
-tests/test_graph_state.py ...                                      [27%]
-tests/test_graph_tooling.py .......................                [34%]
-tests/test_history.py ...............                              [39%]
-tests/test_live2d_behavior.py ............................         [48%]
-tests/test_logger_handler.py ......                                [50%]
-tests/test_path_tool.py .......                                    [52%]
-tests/test_prompt_loader.py ......                                 [54%]
-tests/test_protocol.py ......................                     [60%]
-tests/test_server_api.py ......................                     [67%]
-tests/test_session.py ............                                 [71%]
-tests/test_time_utils.py .......................                   [78%]
-tests/test_tracing.py ......                                       [80%]
-tests/test_transport.py .............                              [84%]
-tests/test_tts.py .....................                            [90%]
-tests/test_weather.py .................                            [96%]
-tests/test_web_search.py .............                             [100%]
-
-======================= 321 passed in 53.62s =======================
+======================= 368 passed in 86.32s =======================
 ```
+
 
 ## 新增测试指引
 

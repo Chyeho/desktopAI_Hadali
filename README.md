@@ -10,6 +10,9 @@
 - 内置工具：天气查询 / 联网搜索；可选接入 MCP 工具（未配置自动降级）
 - 时间感知：消息自动附加时间戳，UI 展示保持干净文本
 - 对话历史持久化：MemorySaver 维持多轮上下文，JSON 镜像保证重启后仍记得之前的对话
+- 分层记忆：L3 会话热缓存 + L2 结构化事实库（`chat_history/facts.json`），偏好改口自动覆盖旧值（遗忘感知）
+- 上下文装配器：人格 + 画像前置、关系摘要中段、最近对话/工具后缀；超预算按优先级裁剪，人格底座永不裁剪
+- 工具上下文提炼归档：工具结果加 `[Tool: name]` 标签并截断，只有价值事实写入 L2，原始日志不污染记忆
 - 情感动画：10 种情感标签映射到 6 组 HiYori 动作，播完平滑回到常态
 - Live2D 自然表现：眼睛/头部跟随鼠标，空闲 8~15 秒随机播放动作组，AI 表情动作始终优先
 - 半透明聊天框，支持拖拽窗口、滚轮缩放；右键菜单可最小化到托盘或退出
@@ -29,6 +32,8 @@
 - `backend/`             后端（无 GUI）
   - `backend/api/`       FastAPI 路由 / 服务容器 / token 校验（`python -m backend`）
   - `backend/agent/`     LangGraph 陪伴主图、历史与回合类型、公共工具
+    - `backend/agent/memory/`  L2 结构化事实库（`FactStore` / `FactExtractor` / 画像 API）
+    - `backend/agent/context/` 上下文装配器（`build_context` / 预算裁剪 / 工具标签）
   - `backend/core/`      纯逻辑门面与会话管理（`facade` / `session` / `tracing`）
   - `backend/protocol/`  前后端共用的请求与 SSE 事件模型
   - `backend/model_factory/` 模型工厂（langchain ChatOpenAI，工厂模式）
@@ -177,7 +182,8 @@ DASHSCOPE_VOICE=音色ID
    uv run pytest evals/live -m live -q  # 实时冒烟（需 .env 配置 API_KEY）
    ```
 
-   `tests/` 覆盖模块逻辑，`evals/` 覆盖路由/工具/时间/容错/流式/记忆等行为回归，
+   `tests/` 覆盖模块逻辑，`evals/` 覆盖路由/工具/时间/容错/流式/记忆/事实/上下文等行为回归
+   （默认 30 条确定性 + 3 条 live skip + 1 条 judge skip），
    `bench/` 用真实模型统计延迟与工具调用率，三者分工详见 [评测说明](evals/README.md)。
 
 > 后端按 `session_id` 隔离历史（桌面端默认 `default`）。

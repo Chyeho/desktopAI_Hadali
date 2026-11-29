@@ -1,17 +1,21 @@
-# LLM-as-Judge 评分器（阶段二占位）
+# LLM-as-Judge 评分器（阶段二骨架）
 
-本目录为评测体系**阶段二（质量度量）**预留，当前**不包含任何实现代码**。
+本目录为评测体系**阶段二（质量度量）**落地评分器。
 
-阶段二将在此落地：
+阶段二已登记：
 
-- 人格一致性 / 人格漂移率评分 rubric（5 分制）
+- `persona_rubric.md`：人格一致性 / 人格漂移 5 分制评分 rubric
+- `persona_judge.py`：rubric 加载与评分提示词拼装（真实评分留到阶段二收口）
+
+阶段二仍待落地：
+
 - 工具失败回复自然度评分（M4 从关键词粗筛升级为 LLM-as-Judge）
 - 工具-陪伴切换自然度评分
 
-阶段一约束：
+约束（D8）：
 
-- 只测「确定性的东西」和「可用关键词粗筛的语义结果」，不引入 LLM-as-Judge；
+- Judge 类用例统一加 `judge` marker，`evals/conftest.py` 默认跳过；
+- 设置 `RUN_JUDGE_EVALS=1` 且具备 API Key 时才启用，不破坏「默认无 Key、无网络」基线；
+- 评分结果只做参考，不进门控（门控在阶段三）；
 - 不依赖外部平台（langsmith / deepeval / ragas），只用 pytest + 现有项目依赖；
-- 新增用例放在 `evals/cases/`，测试入口放在 `evals/test_*.py`，本目录只放评分器实现（阶段二）。
-
-如需登记新的 rubric 名称或指标编号，先在本文件补充条目，实现留到阶段二。
+- 新增用例放在 `evals/cases/`，测试入口放在 `evals/test_*.py`。

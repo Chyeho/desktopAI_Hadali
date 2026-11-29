@@ -21,14 +21,17 @@ uv run pytest evals/test_tool_calls.py -q
 uv run pytest evals/test_resilience.py -q
 uv run pytest evals/test_stream_contract.py -q
 uv run pytest evals/test_memory.py -q
+uv run pytest evals/test_memory_reliability.py -q
+uv run pytest evals/test_facts.py -q
+uv run pytest evals/test_context_cases.py -q
 
 # 单条用例
 uv run pytest evals/ -q -k routing_game_confide_02
 ```
 
-默认运行是**确定性回归**：不需要 API Key 与网络，`evals/live` 会被跳过。
-运行后生成 `evals/reports/latest.json`（已 gitignore）：包含 id、category、outcome、duration_ms、failure，
-以及汇总（总数、通过率 `pass_rate`、按类别统计、最慢 5 条 `slowest`）。
+默认运行是**确定性回归**：不需要 API Key 与网络，`evals/live` 与 `judge` 用例会被跳过。
+运行后生成 `evals/reports/latest.json`（已 gitignore）：包含 id、category、outcome、duration_ms、failure、retry_count，
+以及汇总（总数、通过率 `pass_rate`、按类别统计、最慢 5 条 `slowest`、`total_retries`）。
 
 ### 实时冒烟（按需）
 
@@ -41,11 +44,23 @@ uv run pytest evals/live -m live -q
 live 用例只断言结构（回复非空、无情绪标签/时间标记泄漏、emotion 合法），不断言具体措辞；
 报告中以 `category=live` 区分。`bench/` 负责批量性能基准（延迟/工具率），live 只做最小连通性冒烟。
 
+### LLM-as-Judge（默认跳过）
+
+`judge` marker 的评分类用例默认跳过（`evals/conftest.py`），保证默认运行无 Key、无网络。
+需要时：
+
+```powershell
+$env:RUN_JUDGE_EVALS = "1"
+uv run pytest evals/ -m judge -q
+```
+
+评分结果仅作参考，不进门控（门控在阶段三）。
+
 ## 目录
 
 ```text
 evals/
-├── conftest.py            # 隔离 MCP、收集报告
+├── conftest.py            # 隔离 MCP、收集报告、默认跳过 judge
 ├── keywords.py            # 游戏拒绝词 / 失败解释词 / 禁用词 / 时间正则
 ├── cases/                 # 声明式用例（每个指标一个文件）
 │   ├── routing_cases.py   # M2 路由
@@ -54,8 +69,15 @@ evals/
 │   ├── resilience_cases.py# M4 容错
 │   ├── stream_cases.py    # M5 流式契约
 │   ├── memory_cases.py    # M6 记忆
+│   ├── memory_reliability_cases.py # M8 记忆可靠性（FAMA）
+│   ├── fact_cases.py      # 事实提取 / 覆盖 / 噪声过滤
+│   ├── context_cases.py   # 上下文标签 / 人格注入 / 技术不串味
 │   └── tool_defs.py       # 本地假工具（不联网）
-├── runners/graph_runner.py# 脚本化 LLM + 主图运行 + 统一断言 + 记忆用例执行器
+├── runners/graph_runner.py# 脚本化 LLM + 主图运行 + 统一断言 + 记忆/事实执行器
+├── judges/                # 阶段二评分器骨架
+│   ├── README.md
+│   ├── persona_rubric.md  # 人格漂移 5 分制 rubric
+│   └── persona_judge.py   # rubric 加载 + 评分提示词拼装
 ├── reporting.py           # JSON 报告
 ├── test_routing.py        # M2 路由
 ├── test_time_injection.py # M3 时间注入
@@ -63,6 +85,10 @@ evals/
 ├── test_resilience.py     # M4 容错
 ├── test_stream_contract.py# M5 流式契约
 ├── test_memory.py         # M6 记忆
+├── test_memory_reliability.py # M8 记忆可靠性
+├── test_facts.py          # 事实提取 / 覆盖
+├── test_context_cases.py  # 上下文工程
+├── test_persona_judge.py  # 人格 rubric 冒烟（judge，默认 skip）
 ├── live/
 │   └── test_live_smoke.py # E3 实时冒烟（RUN_LIVE_EVALS=1）
 └── reports/               # 运行产物（gitignore）
@@ -73,7 +99,7 @@ evals/
 ```python
 {
     "id": "routing_game_explicit_01",
-    "category": "routing",              # routing / time / tool / resilience / stream / memory
+    "category": "routing",              # routing / time / tool / resilience / stream / memory / memory_reliability / fact / context
     "description": "明确请求来一局五子棋 → game",
     "input": "陪我玩一局五子棋吧",
     "scripted_reply": "我还在学习下棋呢，暂时还不能陪你玩。",
@@ -91,11 +117,16 @@ evals/
 `tool_name` / `tool_message_count` / `tool_content_contains` / `tool_status_error` /
 `no_tool` / `tool_not_called` / `bound_tools_contain` / `bound_tools_exact` /
 `no_tool_messages` / `final_contains_any` / `forbid_in_final` / `deltas_clean` /
-`deltas_join_equals_reply` / `deltas_no_emotion_tag` / `final_clean` / `no_tech_terms`。
+`deltas_join_equals_reply` / `deltas_no_emotion_tag` / `final_clean` / `no_tech_terms` /
+`prompt_contains` / `prompt_forbid` / `tool_label_in_prompt`。
 
-记忆用例（`test_memory.py`）使用 `run_memory_case(case, history_file)`，额外支持：
-`restored_contains_all` / `restored_no_tool_messages` / `restored_no_tool_calls`；
-用例字段为 `first_turns` / `first_steps` / `second_steps`，或用 `seed_history` 直接构造历史文件。
+记忆 / 事实 / 上下文用例的额外断言：
+
+- `run_memory_case`：`restored_contains_all` / `restored_no_tool_messages` / `restored_no_tool_calls` /
+  `system_context_contains` / `system_context_forbid` / `facts_contain` / `facts_forbid`；
+  用例字段 `first_turns` / `first_steps` / `second_steps`，或用 `seed_history` 直接构造历史文件。
+- `run_fact_case`：`facts_contain` / `facts_forbid`（检查提炼结果而非原始日志）；用例字段 `turns` / `steps`。
+- `run_case`（上下文）：`prompt_contains` / `prompt_forbid` / `tool_label_in_prompt` 断言最后一次送入模型的上下文。
 
 约定：
 
@@ -112,7 +143,14 @@ evals/
 - M4 容错：工具抛异常/返回错误文本时图不中断、ToolMessage 标记 error、最终回复人格化且无技术字样。
 - M5 流式契约：增量拼接等于 `done.reply`，无情绪标签与时间标记，`emotion` 合法（非法回退 neutral）。
 - M6 记忆：跨实例从 JSON 恢复历史，恢复时剥离 tool 中间消息（回归 role=tool 非法请求）。
+- M8 记忆可靠性（FAMA）：两轮「声明偏好 A → 改口 B」后，最终前置画像采用 B，旧值不再注入；配套称呼记忆恢复。
+- 事实（fact）：称呼 / 偏好 / 技术栈进入对应 namespace；偏好改口旧值不再是激活事实；工具堆栈/路径/报错原文不入库。
+- 上下文（context）：工具结果注入上下文附 `[Tool: name]` 标签；人格底座前置注入；技术细节不串进情感回应。
 - live：真实模型的闲聊 / 时间 / 工具三条冒烟，仅校验结构与过滤契约。
+- judge：人格 rubric 冒烟，默认 skip（`RUN_JUDGE_EVALS=1` 启用），结果不进门控。
+
+> 指标编号：项目内 `M5`=流式契约、`M6`=记忆恢复；桌面规格阶段二的 M5/M6 在项目落为
+> **M7 `resume`（打断恢复，留待 `5_工具治理与人格一致性/`）** 与 **M8 `memory_reliability`（本目录）**。
 
 ## 新增一类指标
 

@@ -18,6 +18,7 @@ from langchain_core.messages import (
 )
 
 from backend.agent.history import HistoryStore
+from backend.agent.memory import FactExtractor, FactStore, load_profile, upsert_facts
 from backend.agent.turn import TurnResult
 from backend.agent.graph.emotion import EmotionStreamFilter, parse_emotion_tag
 from backend.agent.graph.main_graph import build_main_graph
@@ -81,11 +82,23 @@ class CompanionGraphAgent:
 
     def __init__(self, llm: Any = None, system_prompt: str | None = None,
                  graph: Any = None, time_format: str | None = None,
-                 history_file: str | None = None):
+                 history_file: str | None = None,
+                 fact_store: FactStore | None = None,
+                 fact_extractor: FactExtractor | None = None):
         self.time_format = time_format or os.getenv("GRAPH_TIME_FORMAT") or DEFAULT_TIME_FORMAT
         self.graph = graph or build_main_graph(llm, system_prompt, time_format=self.time_format)
         # JSON 历史镜像：用于进程重启后恢复；为空时纯内存运行
         self.history = HistoryStore(file_path=history_file) if history_file else None
+        # L2 事实库：显式注入优先；否则与历史镜像同目录（chat_history/facts.json），
+        # 纯内存运行（无 history_file）时不落盘，避免测试污染真实数据
+        if fact_store is not None:
+            self.fact_store = fact_store
+        elif history_file:
+            facts_path = os.path.join(os.path.dirname(history_file) or ".", "facts.json")
+            self.fact_store = FactStore(facts_path)
+        else:
+            self.fact_store = None
+        self.fact_extractor = fact_extractor or FactExtractor()
         # 当前线程的消息镜像（与 checkpointer 内容保持一致，便于调试与统计）
         self.messages: list[BaseMessage] = []
         # 已完成历史注入的 thread_id，避免重复注入
@@ -118,25 +131,44 @@ class CompanionGraphAgent:
 
         human = HumanMessage(content=with_user_time(user_input, fmt=self.time_format))
         base_len = len(self.messages) + 1
+        # L2 画像每轮刷新注入（改口后当轮即可生效）；task_* 显式置空以清空上轮任务作用域
+        profile = load_profile(self.fact_store) if self.fact_store is not None else None
         state = {
             "messages": [*prior, human],
             "route": "chat",
             "game_request": None,
+            "memory_context": profile or None,
+            "task_brief": None,
+            "task_scope": None,
         }
         return state, base_len
 
     def _mirror_history(self, messages: list[BaseMessage]) -> None:
         '''把图状态镜像到 JSON 文件（裁剪由 HistoryStore 负责）
 
-        持久化前剥离工具中间消息，保证下次启动注入的历史可被模型直接接受。
+        顺序对应架构 §3.4：先用 FactExtractor 从本轮消息（含工具结果）提炼
+        有价值的事实写入 L2，再剥离工具中间消息写镜像。原始 ToolMessage 仍按
+        现状剥离，M6「恢复时无 role=tool 非法请求」不回退。
         '''
         self.messages = list(messages)
+        self._record_facts(messages)
         if self.history is None:
             return
         try:
             self.history.replace(_clean_history(self.messages))
         except Exception as e:
             logger.error(f"[graph.runner]历史镜像写入失败：{str(e)}")
+
+    def _record_facts(self, messages: list[BaseMessage]) -> None:
+        '''把消息中可提炼的事实归档到 L2；事实库异常不阻断对话'''
+        if self.fact_store is None:
+            return
+        try:
+            facts = self.fact_extractor.extract(messages)
+            if facts:
+                upsert_facts(self.fact_store, facts)
+        except Exception as e:
+            logger.error(f"[graph.runner]事实提炼/归档失败：{str(e)}")
 
     def _build_result(self, messages: list[BaseMessage], new_messages: list[BaseMessage],
                       started_at: float) -> TurnResult:

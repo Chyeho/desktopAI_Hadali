@@ -18,6 +18,11 @@ class AgentState(TypedDict, total=False):
     route: str
     # 游戏请求原文（进入游戏子图时使用）
     game_request: str | None
-    # 以下字段仅占位，本阶段不写业务逻辑
+    # 情绪状态占位
     emotion_state: str | None
+    # 任务级临时作用域：仅在本轮工具生命周期内有效，回合结束由 runner 清空；
+    # 不写入 JSON 历史镜像（HistoryStore 只存 messages），也不进入 L2 原始日志
     task_brief: str | None
+    task_scope: dict | None
+    # L2 画像快照：每轮由 runner 注入，供上下文装配器消费（不写入 JSON 镜像）
+    memory_context: dict | None

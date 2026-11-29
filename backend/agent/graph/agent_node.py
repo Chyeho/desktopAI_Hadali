@@ -12,9 +12,9 @@ from langchain_core.messages import (
     AIMessageChunk,
     BaseMessage,
     HumanMessage,
-    SystemMessage,
 )
 
+from backend.agent.context.builder import build_context
 from backend.agent.graph.emotion import parse_emotion_tag
 from backend.agent.graph.state import AgentState
 from backend.agent.graph.tooling import get_agent_tools, select_tools_for
@@ -101,20 +101,27 @@ class AgentNode:
         self.time_format = time_format
 
     def __call__(self, state: AgentState) -> dict:
-        messages: list[BaseMessage] = list(state.get("messages") or [])
-        if self.system_prompt:
-            # 系统提示词每轮临时拼入，不写入 state，避免污染持久化的对话历史
-            messages = [SystemMessage(content=self.system_prompt), *messages]
+        raw_messages: list[BaseMessage] = list(state.get("messages") or [])
+        # 上下文装配：人格 + 画像前置 / 关系摘要中段 / 对话+工具后缀（系统提示词不写 state）
+        profile = state.get("memory_context") or None
+        context = build_context(state, system_prompt=self.system_prompt or "", profile=profile)
 
-        tools = select_tools_for(_last_user_text(messages), self.tools)
+        tools = select_tools_for(_last_user_text(raw_messages), self.tools)
         llm_with_tools = self.llm.bind_tools(tools) if tools else self.llm
-        ai_message = to_ai_message(invoke_llm(llm_with_tools, messages))
+        ai_message = to_ai_message(invoke_llm(llm_with_tools, context))
 
         tool_calls = getattr(ai_message, "tool_calls", None)
         if tool_calls:
-            # 工具轮次不追加时间、不解析情绪，交给 ToolNode 执行
-            logger.info(f"[graph.agent]请求工具：{[c.get('name') for c in tool_calls]}")
-            return {"messages": [ai_message]}
+            # 工具轮次不追加时间、不解析情绪，交给 ToolNode 执行；
+            # 同时写入任务级临时作用域（task_brief / task_scope），回合结束由 runner 清空
+            tool_names = [call.get("name") for call in tool_calls]
+            brief = _last_user_text(raw_messages)
+            logger.info(f"[graph.agent]请求工具：{tool_names}")
+            return {
+                "messages": [ai_message],
+                "task_brief": brief,
+                "task_scope": {"task": brief, "tools": tool_names},
+            }
 
         logger.info(f"[graph.agent]最终回复，工具：{[t.name for t in tools]}")
         return {"messages": [finalize_reply(ai_message, self.time_format)]}
