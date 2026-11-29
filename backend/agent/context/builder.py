@@ -32,6 +32,28 @@ def _front_text(system_prompt: str, profile: dict | None) -> str:
     return "\n\n".join(parts)
 
 
+def build_env_text(state: dict) -> str:
+    '''环境状态约束（只注入提示词，不新增 SSE 事件、不写镜像，D14）
+
+    - TTS down：声音故障，只能用文字，请以人格化语气说明；
+    - MCP loading：相关工具正在后台加载，可先安抚并稍后重试。
+    '''
+    parts: list[str] = []
+    if state.get("tts_status") == "down":
+        parts.append(
+            "【环境】当前语音发声不可用（声音故障），只能以文字回复；"
+            "请用符合人格的温柔语气向用户说明，不要提技术细节。"
+        )
+    mcp_status = state.get("mcp_status") or {}
+    loading = [name for name, status in mcp_status.items() if status == "loading"]
+    if loading:
+        parts.append(
+            f"【环境】工具服务 {('、'.join(loading))} 正在后台加载；"
+            "可先安抚用户并请其稍等，稍后重试同一个工具即可。"
+        )
+    return "\n".join(parts)
+
+
 def build_segments(state: dict, system_prompt: str = "",
                    profile: dict | None = None) -> list[Segment]:
     '''把 state 拆分为有序装配段（供 budget 裁剪与测试检查）'''
@@ -44,6 +66,10 @@ def build_segments(state: dict, system_prompt: str = "",
     relation = build_relation_text(profile) if profile else ""
     if relation:
         segments.append(Segment("system", relation, "relation"))
+
+    env_text = build_env_text(state)
+    if env_text:
+        segments.append(Segment("system", env_text, "env", pinned=True))
 
     for message in state.get("messages") or []:
         if isinstance(message, ToolMessage):

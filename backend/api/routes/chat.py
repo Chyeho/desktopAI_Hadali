@@ -1,5 +1,6 @@
 '''对话路由：POST /v1/chat（SSE）与 POST /v1/interrupt'''
 import asyncio
+import inspect
 import threading
 import time
 import uuid
@@ -34,6 +35,17 @@ SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 def _format_sse(event_name: str, event: BaseEvent) -> str:
     return f"event: {event_name}\ndata: {event.model_dump_json()}\n\n"
+
+
+def _call_with_tts(fn, session_id: str, text: str, tts_status: str):
+    '''调用 chat/stream_chat，兼容不支持 tts_status 的旧实现/测试替身'''
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "tts_status" in params:
+        return fn(session_id, text, tts_status=tts_status)
+    return fn(session_id, text)
 
 
 def _map_error(exc: Exception) -> str:
@@ -109,13 +121,13 @@ async def chat(req: ChatRequest, services: Services = Depends(get_services)):
             stream_factory = getattr(services, "stream_chat", None)
             async with services.lock(req.session_id):
                 stream = (
-                    stream_factory(req.session_id, req.text)
+                    _call_with_tts(stream_factory, req.session_id, req.text, req.tts_status)
                     if callable(stream_factory) else None
                 )
                 if stream is None:
                     # Agent 同步阻塞实现：放到工作线程执行，避免卡住事件循环
                     result = await asyncio.to_thread(
-                        services.chat, req.session_id, req.text
+                        _call_with_tts, services.chat, req.session_id, req.text, req.tts_status
                     )
                     yield emit(EventName.STATE, StateEvent, value=StateValue.SPEAKING)
                     yield emit(EventName.TEXT_DELTA, TextDeltaEvent, text=result["reply"])

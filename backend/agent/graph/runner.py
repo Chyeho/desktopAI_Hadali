@@ -22,6 +22,7 @@ from backend.agent.memory import FactExtractor, FactStore, load_profile, upsert_
 from backend.agent.turn import TurnResult
 from backend.agent.graph.emotion import EmotionStreamFilter, parse_emotion_tag
 from backend.agent.graph.main_graph import build_main_graph
+from backend.agent.graph.tooling import mcp_status_snapshot
 from utils.logger_handler import logger
 from utils.time_utils import (
     DEFAULT_TIME_FORMAT,
@@ -113,7 +114,8 @@ class CompanionGraphAgent:
         '''LangGraph 运行配置：thread_id 即会话 ID'''
         return {"configurable": {"thread_id": session_id}}
 
-    def _prepare_turn(self, session_id: str, user_input: str) -> tuple[dict, int]:
+    def _prepare_turn(self, session_id: str, user_input: str,
+                      tts_status: str = "ready") -> tuple[dict, int]:
         '''构造本轮输入状态：首次注入 JSON 历史，用户消息加时间前缀
 
         返回 (state, base_len)；base_len 用于从最终消息列表中切出本轮新增消息。
@@ -140,6 +142,9 @@ class CompanionGraphAgent:
             "memory_context": profile or None,
             "task_brief": None,
             "task_scope": None,
+            # 环境状态只进 state 与提示词，不写 JSON 镜像（D14）
+            "tts_status": tts_status or "ready",
+            "mcp_status": mcp_status_snapshot(),
         }
         return state, base_len
 
@@ -190,10 +195,11 @@ class CompanionGraphAgent:
             "latency_ms": round((time.perf_counter() - started_at) * 1000, 2),
         }
 
-    def chat(self, user_input: str, session_id: str = "default") -> TurnResult:
+    def chat(self, user_input: str, session_id: str = "default",
+             tts_status: str = "ready") -> TurnResult:
         '''处理一轮用户输入，返回结构化回合结果'''
         started_at = time.perf_counter()
-        state, base_len = self._prepare_turn(session_id, user_input)
+        state, base_len = self._prepare_turn(session_id, user_input, tts_status=tts_status)
 
         result = self.graph.invoke(state, self._config(session_id))
         all_messages = list(result.get("messages") or self.messages)
@@ -202,8 +208,8 @@ class CompanionGraphAgent:
 
         return self._build_result(all_messages, new_messages, started_at)
 
-    def stream_chat(self, user_input: str,
-                    session_id: str = "default") -> Iterator[tuple[str, Any]]:
+    def stream_chat(self, user_input: str, session_id: str = "default",
+                    tts_status: str = "ready") -> Iterator[tuple[str, Any]]:
         '''流式处理一轮用户输入
 
         产出：
@@ -211,7 +217,7 @@ class CompanionGraphAgent:
             ("done", TurnResult)  : 本轮最终结果（reply 不含时间戳）
         '''
         started_at = time.perf_counter()
-        state, base_len = self._prepare_turn(session_id, user_input)
+        state, base_len = self._prepare_turn(session_id, user_input, tts_status=tts_status)
         config = self._config(session_id)
 
         filter_ = EmotionStreamFilter()

@@ -28,3 +28,7 @@ class AgentState(TypedDict, total=False):
     memory_context: dict | None
     # 审批路由结果：tools（批准/透传）或 agent（拒绝后回到 agent 生成说明）
     approval_decision: str | None
+    # 环境状态（T4-B）：客户端 TTS 状态（ready/connecting/down），只进 state 与提示词
+    tts_status: str | None
+    # MCP 服务状态快照（服务名 → idle/loading/ready/error/unavailable），只进 state 与提示词
+    mcp_status: dict | None

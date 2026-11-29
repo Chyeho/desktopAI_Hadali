@@ -9,6 +9,8 @@ class ChatRequest(BaseModel):
     '''POST /v1/chat 请求体'''
     session_id: str = Field(default="default", pattern=SESSION_ID_PATTERN)
     text: str = Field(min_length=1, description="用户输入")
+    # 客户端 TTS 状态（可选，缺省视为 ready，向后兼容）；后端只读，不管理生命周期
+    tts_status: str = Field(default="ready", description="客户端 TTS 状态：ready / connecting / down")
 
 
 class InterruptRequest(BaseModel):

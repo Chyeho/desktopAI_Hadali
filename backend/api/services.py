@@ -36,11 +36,11 @@ class Services:
         '''该会话的异步锁（同会话串行）'''
         return self.sessions.get_lock(session_id)
 
-    def chat(self, session_id: str, text: str) -> TurnResult:
+    def chat(self, session_id: str, text: str, tts_status: str = "ready") -> TurnResult:
         '''取会话 agent 并执行一轮对话'''
-        return self.sessions.get_agent(session_id).chat(text)
+        return self.sessions.get_agent(session_id).chat(text, tts_status=tts_status)
 
-    def stream_chat(self, session_id: str, text: str):
+    def stream_chat(self, session_id: str, text: str, tts_status: str = "ready"):
         '''返回同步增量生成器：("delta", 文本) / ("done", TurnResult)
 
         主图引擎均支持流式；服务未实现时返回 None，路由退回一次性下发。
@@ -48,7 +48,7 @@ class Services:
         stream = getattr(self.sessions.get_agent(session_id), "stream_chat", None)
         if not callable(stream):
             return None
-        return stream(text, session_id=session_id)
+        return stream(text, session_id=session_id, tts_status=tts_status)
 
 
 def get_services(request: Request) -> Services:

@@ -10,6 +10,7 @@ from evals.reporting import record_report, write_report
 def isolate_mcp(monkeypatch, tmp_path):
     '''确定性评测不加载真实 MCP 配置，避免网络与外部进程'''
     monkeypatch.setenv("MCP_CONFIG_PATH", str(tmp_path / "missing_mcp.json"))
+    monkeypatch.setenv("MCP_CATALOG_PATH", str(tmp_path / "missing_catalog.json"))
     yield
 
 
