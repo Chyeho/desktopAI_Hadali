@@ -26,3 +26,5 @@ class AgentState(TypedDict, total=False):
     task_scope: dict | None
     # L2 画像快照：每轮由 runner 注入，供上下文装配器消费（不写入 JSON 镜像）
     memory_context: dict | None
+    # 审批路由结果：tools（批准/透传）或 agent（拒绝后回到 agent 生成说明）
+    approval_decision: str | None

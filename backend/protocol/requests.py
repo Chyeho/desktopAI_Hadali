@@ -14,3 +14,10 @@ class ChatRequest(BaseModel):
 class InterruptRequest(BaseModel):
     '''POST /v1/interrupt 请求体'''
     session_id: str = Field(default="default", pattern=SESSION_ID_PATTERN)
+
+
+class ApprovalResumeRequest(BaseModel):
+    '''POST /v1/approval 请求体：敏感工具审批结果（与 /v1/interrupt 独立）'''
+    session_id: str = Field(default="default", pattern=SESSION_ID_PATTERN)
+    approved: bool = Field(description="是否允许执行敏感工具")
+    modified_args: dict | None = Field(default=None, description="批准时可选的修改后参数")

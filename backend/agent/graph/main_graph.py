@@ -12,6 +12,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from backend.agent.graph.agent_node import AgentNode
+from backend.agent.graph.approval import approval_node, route_after_approval
 from backend.agent.graph.game_subgraph import build_game_subgraph
 from backend.agent.graph.perception import perception_node
 from backend.agent.graph.state import AgentState
@@ -43,6 +44,8 @@ def build_main_graph(llm: Any, system_prompt: str | None = None,
 
     builder.add_node("perception_gate", perception_node)
     builder.add_node("agent", AgentNode(llm, system_prompt, agent_tools, time_format))
+    # 敏感工具审批：命中白名单才挂起，普通工具透传（见 execution T1）
+    builder.add_node("approval", approval_node)
     # 工具异常由 ToolNode 转 ToolMessage，不中断图
     builder.add_node("tools", ToolNode(agent_tools, handle_tool_errors=True))
     # 游戏占位子图（与主图共享状态和 checkpointer）
@@ -55,8 +58,11 @@ def build_main_graph(llm: Any, system_prompt: str | None = None,
         {"chat": "agent", "game": "game_subgraph"},
     )
     builder.add_edge("game_subgraph", END)
-    # 有 tool_calls → tools → agent；无 tool_calls → END
-    builder.add_conditional_edges("agent", tools_condition, {"tools": "tools", END: END})
+    # 有 tool_calls → approval → tools → agent；无 tool_calls → END
+    builder.add_conditional_edges("agent", tools_condition, {"tools": "approval", END: END})
+    builder.add_conditional_edges(
+        "approval", route_after_approval, {"tools": "tools", "agent": "agent"}
+    )
     builder.add_edge("tools", "agent")
 
     return builder.compile(checkpointer=checkpointer or MemorySaver())

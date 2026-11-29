@@ -23,7 +23,7 @@ from backend.protocol.events import (
     TurnEndEvent,
     TurnStartEvent,
 )
-from backend.protocol.requests import ChatRequest, InterruptRequest
+from backend.protocol.requests import ApprovalResumeRequest, ChatRequest, InterruptRequest
 from backend.api.security import verify_token
 from backend.api.services import AGENT_MODE, Services, get_services
 
@@ -180,3 +180,13 @@ async def interrupt(req: InterruptRequest):
     server 内 agent 是同步阻塞调用，无法安全强杀工作线程；这里只做确认。
     '''
     return {"ok": True}
+
+
+@router.post("/approval")
+async def approval(req: ApprovalResumeRequest):
+    '''敏感工具审批通道（与 /v1/interrupt 并列，不复用取消流语义）
+
+    本期 `SENSITIVE_TOOLS` 为空集合，图上不会真正挂起；接口先固定协议契约，
+    断点恢复能力由 `graph.invoke(Command(resume=...))` 单测与 M7 探针覆盖。
+    '''
+    return {"ok": True, "approved": req.approved}
