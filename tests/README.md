@@ -45,7 +45,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 
 ## 测试文件清单
 
-共 **32 个测试文件、401 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图、L2 记忆 / 上下文装配、HITL 审批、工具自愈、办公工具、MCP 懒加载与环境状态注入。
+共 **32 个测试文件、402 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图、L2 记忆 / 上下文装配、HITL 审批、工具自愈、办公工具、MCP 懒加载与环境状态注入。
 
 | 测试文件 | 被测模块 | 用例数 | 覆盖要点 |
 | --- | --- | ---: | --- |
@@ -76,7 +76,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 | `test_mcp_lazy.py` | `backend/agent/graph/tooling.py` | 7 | 目录缓存不启进程、桩工具可重试错误、就绪转发、单服务只加载一次、致命错误、建图不同步加载 |
 | `test_env_status.py` | `backend/agent/context/builder.py`、`runner.py` | 6 | TTS down / MCP loading 提示词约束、状态注入、不写 JSON 镜像 |
 | `test_factory.py` | `backend/model_factory/factory.py` | 9 | `ChatModelFactory` 参数传递、`EmbeddingModelFactory` 桩、抽象基类 |
-| `test_server_api.py` | `backend/api/` | 22 | 健康检查、SSE 事件顺序、流式与一次性降级、错误映射、鉴权 |
+| `test_server_api.py` | `backend/api/` | 23 | 健康检查、SSE 事件顺序、流式与一次性降级、长等待心跳保活、错误映射、鉴权 |
 | `test_session.py` | `backend/core/session.py` | 12 | session_id 校验、agent 惰性创建、按会话锁隔离 |
 | `test_protocol.py` | `backend/protocol/` | 22 | 请求模型校验、SSE 事件字段与序列化 |
 | `test_transport.py` | `client/transport/` | 14 | SSE 解析、事件分发、错误与中断、`text.delta` 前背压 gate |
@@ -112,7 +112,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 ## 测试结果
 
 ```
-401 passed
+402 passed
 ```
 
 环境：Windows + Python 3.13 + uv 管理依赖。
@@ -122,9 +122,9 @@ uv run pytest tests/ --cov --cov-report=term-missing
 platform win32 -- Python 3.13.x, pytest-9.x, pluggy-1.x
 rootdir: .../desktopAI_Hadali
 configfile: pyproject.toml: [tool.pytest.ini_options]
-collected 401 items
+collected 402 items
 
-======================= 401 passed =======================
+======================= 402 passed =======================
 ```
 
 

@@ -95,6 +95,7 @@ DASHSCOPE_VOICE=Cherry
 | `MCP_CATALOG_PATH` | `config/mcp_catalog.json` | MCP 工具目录缓存路径（运行时生成，已 gitignore） |
 | `MCP_LOAD_TIMEOUT` | `30` | 单个 MCP 服务后台加载超时（秒） |
 | `TTS_MAX_AHEAD_SECONDS` | `6` | 文字最多领先语音的秒数；越小音字越同步、文字出现越慢 |
+| `TTS_REQUEST_TIMEOUT` | `20` | 单次 TTS 合成请求超时（秒）；超时即失败并转入 `down`，下条消息再重连 |
 
 ### 3. MCP 配置（非强制）
 
