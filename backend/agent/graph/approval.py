@@ -1,8 +1,8 @@
 '''敏感工具 HITL 审批节点
 
-仅当本轮模型请求的工具命中 `SENSITIVE_TOOLS` 白名单时才挂起图（`interrupt`），
-普通工具直接透传，保持默认对话零感知；审批走独立通道，不复用客户端 Esc 的
-`/v1/interrupt`（后者是传输层取消，见执行文档 D1）。
+仅当本轮模型请求的工具命中敏感名单（`SENSITIVE_TOOLS` 精确名或 `SENSITIVE_TOOL_PREFIXES`
+服务前缀，如 windows-mcp 整组）时才挂起图（`interrupt`），普通工具直接透传，保持默认对话零感知；
+审批走独立通道，不复用客户端 Esc 的 `/v1/interrupt`（后者是传输层取消，见执行文档 D1）。
 
 恢复流程：
     result = graph.invoke(state, config)          # 命中敏感工具 → 返回 __interrupt__
@@ -18,9 +18,13 @@ from uuid import uuid4
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.types import interrupt
 
-# 敏感工具白名单：命中才需要用户确认。本期为空集合，保留明确扩展点；
-# 未来删除文件 / 执行 Shell 等危险工具加入即可生效。
+# 敏感工具白名单：命中才需要用户确认（精确工具名）。
 SENSITIVE_TOOLS: set[str] = set()
+
+# 敏感服务前缀：该 MCP 服务的全部工具一律需要确认。
+# MCP 工具在 graph 内带服务名前缀（tool_name_prefix=True，如 windows-mcp_Launch-Tool），
+# 因此 windows-mcp（电脑操作：点击 / 输入 / 启动程序等）整组纳入 HITL，无需逐个枚举。
+SENSITIVE_TOOL_PREFIXES: tuple[str, ...] = ("windows-mcp_",)
 
 # 拒绝执行时回传给模型的工具结果文本（保持历史合法：每个 tool_call 都要有 ToolMessage）
 REJECTED_TOOL_RESULT = "用户取消了这次操作，未执行工具。"
@@ -41,8 +45,17 @@ def _pending_tool_calls(messages: list[BaseMessage]) -> list[dict]:
     return []
 
 
+def is_sensitive_tool(name: str) -> bool:
+    '''工具是否需要人工审批：精确白名单或命中敏感服务前缀'''
+    if not name:
+        return False
+    if name in SENSITIVE_TOOLS:
+        return True
+    return any(name.startswith(prefix) for prefix in SENSITIVE_TOOL_PREFIXES)
+
+
 def _sensitive_calls(tool_calls: list[dict]) -> list[dict]:
-    return [call for call in tool_calls if call.get("name") in SENSITIVE_TOOLS]
+    return [call for call in tool_calls if is_sensitive_tool(call.get("name"))]
 
 
 def _ensure_message_id(message: AIMessage) -> None:

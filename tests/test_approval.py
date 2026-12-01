@@ -188,3 +188,36 @@ class TestRouteAfterApproval:
         assert route_after_approval({}) == "tools"
         assert route_after_approval({"approval_decision": "tools"}) == "tools"
         assert route_after_approval({"approval_decision": "agent"}) == "agent"
+
+
+class TestSensitiveServicePrefix:
+    """windows-mcp 等敏感服务按前缀整组纳入审批"""
+
+    def test_prefix_matches_any_tool_of_service(self):
+        assert approval_mod.is_sensitive_tool("windows-mcp_Launch-Tool") is True
+        assert approval_mod.is_sensitive_tool("windows-mcp_Click-Tool") is True
+        assert approval_mod.is_sensitive_tool("get_weather") is False
+        assert approval_mod.is_sensitive_tool("") is False
+
+    def test_prefix_tool_interrupts_graph(self, monkeypatch):
+        monkeypatch.setattr(approval_mod, "SENSITIVE_TOOLS", set())
+        counter: list = []
+        name = "windows-mcp_Click-Tool"
+        graph, _ = _build(
+            _counting_tool(name, counter),
+            [
+                AIMessage(content="", tool_calls=[
+                    {"name": name, "args": {"action": "a"}, "id": "c1"},
+                ]),
+                AIMessage(content="已经点好了。"),
+            ],
+        )
+
+        result = graph.invoke(
+            {"messages": [HumanMessage(content="帮我点一下")]}, CFG
+        )
+
+        assert "__interrupt__" in result
+        assert counter == []   # 挂起时尚未执行
+        interrupt_value = result["__interrupt__"][0].value
+        assert interrupt_value["tool"] == name
