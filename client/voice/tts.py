@@ -34,6 +34,11 @@ _ENV = load_env(_ENV_PATH, missing_ok=True)
 DASHSCOPE_API_KEY = _ENV.get('DASHSCOPE_API_KEY', '').strip()
 DASHSCOPE_MODEL = _ENV.get('DASHSCOPE_MODEL', 'qwen3-tts-flash').strip() or 'qwen3-tts-flash'
 DASHSCOPE_VOICE = _ENV.get('DASHSCOPE_VOICE', 'Cherry').strip() or 'Cherry'
+# 单次合成请求超时（秒）：网络卡住时快速失败并转入 down，避免合成线程被长期占用
+try:
+    TTS_REQUEST_TIMEOUT = float(_ENV.get('TTS_REQUEST_TIMEOUT', '20') or 20)
+except ValueError:
+    TTS_REQUEST_TIMEOUT = 20.0
 
 # ---- 状态常量 ----
 STATUS_CONNECTING = 'connecting'
@@ -325,6 +330,7 @@ def _speak_with_qwen_tts(dashscope, text: str, session: int) -> bool:
             text=text,
             voice=DASHSCOPE_VOICE,
             stream=True,
+            request_timeout=TTS_REQUEST_TIMEOUT,
         )
     except Exception as e:
         print(f"[TTS] qwen3-tts 合成出错: {e}")

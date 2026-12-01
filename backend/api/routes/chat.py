@@ -32,6 +32,10 @@ router = APIRouter(prefix="/v1", dependencies=[Depends(verify_token)])
 
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
+# SSE 心跳间隔：模型长时间思考时发注释帧，避免客户端 60s 读超时误判断连
+SSE_HEARTBEAT_SECONDS = 10.0
+HEARTBEAT_FRAME = ": ping\n\n"
+
 
 def _format_sse(event_name: str, event: BaseEvent) -> str:
     return f"event: {event_name}\ndata: {event.model_dump_json()}\n\n"
@@ -64,6 +68,7 @@ async def _iterate_sync_generator(gen):
     '''把同步生成器桥接到事件循环：工作线程生产 + asyncio.Queue 消费
 
     agent 图执行是同步阻塞的，直接在事件循环里迭代会卡住整个 server。
+    长时间无业务事件时产出 ("ping", None)，由调用方写 SSE 注释帧保活。
     '''
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -78,7 +83,13 @@ async def _iterate_sync_generator(gen):
 
     threading.Thread(target=worker, name="graph-stream", daemon=True).start()
     while True:
-        finished, payload = await queue.get()
+        try:
+            finished, payload = await asyncio.wait_for(
+                queue.get(), timeout=SSE_HEARTBEAT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            yield "ping", None
+            continue
         if finished:
             if payload is not None:
                 raise payload
@@ -126,15 +137,25 @@ async def chat(req: ChatRequest, services: Services = Depends(get_services)):
                 )
                 if stream is None:
                     # Agent 同步阻塞实现：放到工作线程执行，避免卡住事件循环
-                    result = await asyncio.to_thread(
+                    task = asyncio.create_task(asyncio.to_thread(
                         _call_with_tts, services.chat, req.session_id, req.text, req.tts_status
-                    )
+                    ))
+                    while True:
+                        done, _ = await asyncio.wait(
+                            {task}, timeout=SSE_HEARTBEAT_SECONDS
+                        )
+                        if done:
+                            break
+                        yield HEARTBEAT_FRAME
+                    result = task.result()
                     yield emit(EventName.STATE, StateEvent, value=StateValue.SPEAKING)
                     yield emit(EventName.TEXT_DELTA, TextDeltaEvent, text=result["reply"])
                 else:
                     yield emit(EventName.STATE, StateEvent, value=StateValue.SPEAKING)
                     async for kind, payload in _iterate_sync_generator(stream):
-                        if kind == "delta":
+                        if kind == "ping":
+                            yield HEARTBEAT_FRAME
+                        elif kind == "delta":
                             yield emit(EventName.TEXT_DELTA, TextDeltaEvent, text=payload)
                         elif kind == "done":
                             result = payload

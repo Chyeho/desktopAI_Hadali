@@ -5,6 +5,7 @@
 """
 import asyncio
 import json
+import time
 
 import httpx
 
@@ -244,6 +245,24 @@ class FakeNoDoneStreamServices(FakeServices):
         return gen()
 
 
+class FakeSlowStreamServices(FakeServices):
+    """首个增量前长时间阻塞，用于验证 SSE 心跳保活"""
+
+    def __init__(self, delay=0.3):
+        super().__init__()
+        self.delay = delay
+
+    def stream_chat(self, session_id, text):
+        delay = self.delay
+
+        def gen():
+            time.sleep(delay)
+            yield ("delta", "你")
+            yield ("done", self.agent.chat(text))
+
+        return gen()
+
+
 class TestChatStreamingGraph:
     """graph 引擎：逐 token 下发 text.delta，legacy 引擎一次性下发"""
 
@@ -301,6 +320,20 @@ class TestChatStreamingGraph:
         error = dict(_parse_sse(resp.text))["error"]
         assert error["code"] == "INTERNAL"
         assert "流式对话未返回最终结果" in error["message"]
+
+    def test_long_wait_emits_heartbeat(self, monkeypatch):
+        """首个业务事件前长时间无输出时，应下发 SSE 注释心跳保活"""
+        import backend.api.routes.chat as chat_module
+        monkeypatch.setattr(chat_module, "SSE_HEARTBEAT_SECONDS", 0.05)
+
+        resp = _request(FakeSlowStreamServices(delay=0.3), "POST", "/v1/chat",
+                        json={"text": "你好"})
+        assert resp.status_code == 200
+        # 心跳是注释帧，不进入业务事件序列
+        assert ": ping" in resp.text
+        names = [name for name, _ in _parse_sse(resp.text)]
+        assert "text.delta" in names and "turn.end" in names
+        assert names[-1] == "state"
 
     def test_legacy_fallback_emits_single_delta(self):
         """没有 stream_chat 的服务：仍应一次性下发完整回复"""
