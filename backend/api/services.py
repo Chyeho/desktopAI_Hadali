@@ -41,7 +41,7 @@ class Services:
         return self.sessions.get_agent(session_id).chat(text, tts_status=tts_status)
 
     def stream_chat(self, session_id: str, text: str, tts_status: str = "ready"):
-        '''返回同步增量生成器：("delta", 文本) / ("done", TurnResult)
+        '''返回同步增量生成器：("delta", 文本) / ("done", TurnResult) / ("approval", dict)
 
         主图引擎均支持流式；服务未实现时返回 None，路由退回一次性下发。
         '''
@@ -49,6 +49,14 @@ class Services:
         if not callable(stream):
             return None
         return stream(text, session_id=session_id, tts_status=tts_status)
+
+    def approve(self, session_id: str, approved: bool,
+                modified_args: dict | None = None) -> TurnResult:
+        '''敏感工具审批：恢复被挂起的回合（引擎不支持时抛 ValueError）'''
+        resume = getattr(self.sessions.get_agent(session_id), "resume", None)
+        if not callable(resume):
+            raise ValueError("当前引擎不支持审批恢复")
+        return resume(session_id, approved, modified_args)
 
 
 def get_services(request: Request) -> Services:

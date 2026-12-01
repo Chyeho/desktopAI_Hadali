@@ -6,10 +6,12 @@
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.types import Command
+import pytest
 
 from backend.agent.graph import approval as approval_mod
 from backend.agent.graph.approval import route_after_approval
 from backend.agent.graph.main_graph import build_main_graph
+from backend.agent.graph.runner import CompanionGraphAgent
 
 CFG = {"configurable": {"thread_id": "approval-thread"}}
 
@@ -221,3 +223,38 @@ class TestSensitiveServicePrefix:
         assert counter == []   # 挂起时尚未执行
         interrupt_value = result["__interrupt__"][0].value
         assert interrupt_value["tool"] == name
+
+
+class TestRunnerApproval:
+    """Runner 层：流式回合挂起 → resume 恢复为完整结果"""
+
+    def test_stream_surfaces_approval_and_resume_continues(self, monkeypatch):
+        monkeypatch.setattr(approval_mod, "SENSITIVE_TOOLS", set())
+        counter: list = []
+        name = "windows-mcp_Click-Tool"
+        llm = _ScriptedLLM([
+            AIMessage(content="", tool_calls=[
+                {"name": name, "args": {"action": "a"}, "id": "c1"},
+            ]),
+            AIMessage(content="已经点好了。"),
+        ])
+        graph = build_main_graph(llm, system_prompt="", tools=[_counting_tool(name, counter)])
+        agent = CompanionGraphAgent(graph=graph)
+
+        events = list(agent.stream_chat("帮我点一下", session_id="runner-approval"))
+        approvals = [event for event in events if event[0] == "approval"]
+        assert len(approvals) == 1
+        assert approvals[0][1]["tool"] == name
+        assert counter == []   # 挂起时未执行
+
+        result = agent.resume("runner-approval", approved=True)
+        assert counter == ["a"]
+        assert result["reply"].startswith("已经点好了。")
+
+    def test_resume_without_pending_raises(self):
+        llm = _ScriptedLLM([AIMessage(content="你好。")])
+        graph = build_main_graph(llm, system_prompt="", tools=[])
+        agent = CompanionGraphAgent(graph=graph)
+
+        with pytest.raises(ValueError):
+            agent.resume("no-pending", approved=True)

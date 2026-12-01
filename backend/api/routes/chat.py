@@ -6,10 +6,11 @@ import time
 import uuid
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.core.tracing import TurnTracer
 from backend.protocol.events import (
+    ApprovalRequestEvent,
     BaseEvent,
     EmotionEvent,
     ErrorCode,
@@ -152,13 +153,28 @@ async def chat(req: ChatRequest, services: Services = Depends(get_services)):
                     yield emit(EventName.TEXT_DELTA, TextDeltaEvent, text=result["reply"])
                 else:
                     yield emit(EventName.STATE, StateEvent, value=StateValue.SPEAKING)
+                    approval_value = None
                     async for kind, payload in _iterate_sync_generator(stream):
                         if kind == "ping":
                             yield HEARTBEAT_FRAME
                         elif kind == "delta":
                             yield emit(EventName.TEXT_DELTA, TextDeltaEvent, text=payload)
+                        elif kind == "approval":
+                            approval_value = payload
                         elif kind == "done":
                             result = payload
+                    if approval_value is not None:
+                        # 敏感工具挂起：发出审批请求后结束本轮流，等待 /v1/approval 恢复
+                        yield emit(
+                            EventName.APPROVAL_REQUEST,
+                            ApprovalRequestEvent,
+                            thread_id=req.session_id,
+                            tool=str(approval_value.get("tool", "")),
+                            args=approval_value.get("args") or {},
+                            reason=str(approval_value.get("reason", "")),
+                        )
+                        yield emit(EventName.STATE, StateEvent, value=StateValue.IDLE)
+                        return
                     if result is None:
                         raise RuntimeError("流式对话未返回最终结果")
 
@@ -216,10 +232,20 @@ async def interrupt(req: InterruptRequest):
 
 
 @router.post("/approval")
-async def approval(req: ApprovalResumeRequest):
+async def approval(req: ApprovalResumeRequest, services: Services = Depends(get_services)):
     '''敏感工具审批通道（与 /v1/interrupt 并列，不复用取消流语义）
 
-    本期 `SENSITIVE_TOOLS` 为空集合，图上不会真正挂起；接口先固定协议契约，
-    断点恢复能力由 `graph.invoke(Command(resume=...))` 单测与 M7 探针覆盖。
+    批准 → 从断点执行工具并生成回复；拒绝 → 由 agent 生成人格化说明。
+    没有待审批断点（或服务不支持）时返回 400。
     '''
-    return {"ok": True, "approved": req.approved}
+    approve = getattr(services, "approve", None)
+    if not callable(approve):
+        return JSONResponse(status_code=400, content={"ok": False, "message": "当前服务不支持审批恢复"})
+    async with services.lock(req.session_id):
+        try:
+            result = await asyncio.to_thread(
+                approve, req.session_id, req.approved, req.modified_args
+            )
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"ok": False, "message": str(exc)})
+    return {**result, "ok": True, "approved": req.approved}

@@ -57,9 +57,16 @@ class _SseHandler(BaseHTTPRequestHandler):
         if length:
             self.rfile.read(length)
         cls.paths.append(self.path)
-        if self.path == "/v1/interrupt":
-            body = b'{"ok":true}'
-            self.send_response(200)
+        if self.path in ("/v1/interrupt", "/v1/approval"):
+            status = cls.status if self.path == "/v1/approval" else 200
+            if self.path == "/v1/approval":
+                body = json.dumps({
+                    "ok": status == 200, "approved": True,
+                    "reply": "已执行", "emotion": "neutral",
+                }).encode("utf-8")
+            else:
+                body = b'{"ok":true}'
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -237,6 +244,27 @@ class TestSseTransport:
         assert _wait_until(lambda: bool(failures))
         transport.close()
         assert "HTTP 500" in failures[0]
+
+    def test_approve_posts_and_emits_result(self, sse_server):
+        base_url, handler = sse_server([])
+        transport = SseTransport(base_url=base_url)
+        results = []
+        transport.approval_result.connect(results.append)
+        transport.approve(True)
+        assert _wait_until(lambda: "/v1/approval" in handler.paths)
+        assert _wait_until(lambda: len(results) == 1)
+        assert results[0]["reply"] == "已执行"
+        assert results[0]["approved"] is True
+        transport.close()
+
+    def test_approve_failure_forwarded(self, sse_server):
+        base_url, _ = sse_server([], status=500)
+        transport = SseTransport(base_url=base_url)
+        failures = []
+        transport.failed.connect(failures.append)
+        transport.approve(False)
+        assert _wait_until(lambda: any("审批提交失败" in item for item in failures))
+        transport.close()
 
 
 class TestRetry:

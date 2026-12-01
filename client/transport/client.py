@@ -25,6 +25,8 @@ TOKEN_HEADER = "X-Hadali-Token"
 
 # 事件流是长连接：建连/写超时较短，读超时 60s（两帧之间超时视为断连，由 UI 提示重发）
 DEFAULT_TIMEOUT = httpx.Timeout(connect=3.0, read=60.0, write=10.0, pool=10.0)
+# 审批恢复会重新执行工具与模型调用，可能比普通回包更慢
+APPROVAL_TIMEOUT = httpx.Timeout(connect=3.0, read=120.0, write=10.0, pool=10.0)
 
 
 def decode_event(event_name: str, data: str) -> tuple[str, dict] | None:
@@ -61,9 +63,14 @@ class Transport(QObject):
 
     event_received = Signal(str, dict)   # (事件名, 载荷)
     failed = Signal(str)                 # 连接/协议错误（面向用户的中文提示）
+    approval_result = Signal(dict)       # /v1/approval 恢复后的最终结果
 
     def send(self, text: str, session_id: str = "default",
              extra: dict | None = None) -> None:
+        raise NotImplementedError
+
+    def approve(self, approved: bool, modified_args: dict | None = None,
+                session_id: str = "default") -> None:
         raise NotImplementedError
 
     def interrupt(self, session_id: str = "default") -> None:
@@ -291,6 +298,14 @@ class SseTransport(Transport):
         if worker is not None:
             worker.cancel()
 
+    def approve(self, approved: bool, modified_args: dict | None = None,
+                session_id: str | None = None) -> None:
+        """提交敏感工具审批结果（非阻塞）：恢复挂起的一轮并回传最终结果"""
+        sid = session_id or self.session_id
+        threading.Thread(target=self._post_approval,
+                         args=(sid, bool(approved), modified_args),
+                         daemon=True, name="transport-approval").start()
+
     def close(self) -> None:
         """退出时释放：关闭事件流、等待线程收尾、关闭共享 Client"""
         self.interrupt()
@@ -316,3 +331,30 @@ class SseTransport(Transport):
                         json={"session_id": session_id}, headers=self._headers())
         except Exception as exc:
             logger.debug(f"[transport]interrupt 请求失败（可忽略）：{exc}")
+
+    def _json_headers(self) -> dict:
+        headers = {"Accept": "application/json"}
+        if self.token:
+            headers[TOKEN_HEADER] = self.token
+        return headers
+
+    def _post_approval(self, session_id: str, approved: bool,
+                       modified_args: dict | None) -> None:
+        payload: dict = {"session_id": session_id, "approved": approved}
+        if modified_args:
+            payload["modified_args"] = modified_args
+        try:
+            client = self._get_client()
+            response = client.post(
+                f"{self.base_url}/v1/approval",
+                json=payload,
+                headers=self._json_headers(),
+                timeout=APPROVAL_TIMEOUT,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except Exception as exc:
+            logger.warning(f"[transport]审批提交失败：{exc}")
+            self.failed.emit(f"审批提交失败：{exc}")
+            return
+        self.approval_result.emit(data)

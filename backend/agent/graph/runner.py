@@ -17,6 +17,8 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
+from langgraph.types import Command
+
 from backend.agent.history import HistoryStore
 from backend.agent.memory import FactExtractor, FactStore, load_profile, upsert_facts
 from backend.agent.turn import TurnResult
@@ -215,6 +217,7 @@ class CompanionGraphAgent:
         产出：
             ("delta", str)        : 已过滤情绪标签的增量文本
             ("done", TurnResult)  : 本轮最终结果（reply 不含时间戳）
+            ("approval", dict)    : 敏感工具挂起，等待 /v1/approval 恢复
         '''
         started_at = time.perf_counter()
         state, base_len = self._prepare_turn(session_id, user_input, tts_status=tts_status)
@@ -256,5 +259,37 @@ class CompanionGraphAgent:
 
         all_messages = list(final_state.get("messages") or self.messages)
         new_messages = all_messages[base_len:]
+
+        interrupts = final_state.get("__interrupt__") or []
+        if interrupts:
+            # 敏感工具审批：镜像历史后把挂起信息交给路由，由 /v1/approval 恢复
+            self._mirror_history(all_messages)
+            yield ("approval", getattr(interrupts[0], "value", interrupts[0]))
+            return
+
         self._mirror_history(all_messages)
         yield ("done", self._build_result(all_messages, new_messages, started_at))
+
+    def resume(self, session_id: str, approved: bool,
+               modified_args: dict | None = None) -> TurnResult:
+        '''恢复被敏感工具审批挂起的回合
+
+        批准 → 从断点继续执行工具并生成回复；拒绝 → 由 agent 生成人格化说明。
+        没有待审批断点时抛 ValueError（路由映射为 400）。
+        '''
+        started_at = time.perf_counter()
+        config = self._config(session_id)
+        snapshot = self.graph.get_state(config)
+        if not getattr(snapshot, "next", None):
+            raise ValueError("当前会话没有待审批的工具调用")
+
+        base_len = len(self.messages)
+        decision: dict[str, Any] = {"approved": bool(approved)}
+        if approved and modified_args:
+            decision["modified_args"] = modified_args
+
+        result = self.graph.invoke(Command(resume=decision), config)
+        all_messages = list(result.get("messages") or self.messages)
+        new_messages = all_messages[base_len:]
+        self._mirror_history(all_messages)
+        return self._build_result(all_messages, new_messages, started_at)

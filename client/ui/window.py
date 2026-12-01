@@ -10,7 +10,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QMenu, QSystemTrayIcon, QVBoxLayout, QWidget,
+    QApplication, QMenu, QMessageBox, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from client.emotion_map import drive_expression
@@ -59,6 +59,8 @@ class ImageWindow(QWidget):
         # 传输层信号 → 主线程处理（跨线程自动排队）
         self.transport.event_received.connect(self.on_transport_event)
         self.transport.failed.connect(self.on_transport_failed)
+        if hasattr(self.transport, "approval_result"):
+            self.transport.approval_result.connect(self._on_approval_result)
 
         self._bind_tts_gate()
         self._start_tts()
@@ -215,6 +217,8 @@ class ImageWindow(QWidget):
             drive_expression(payload.get("name", ""), live2d_widget=self.live2d_widget)
         elif name == "turn.end":
             self._on_turn_end(payload)
+        elif name == "approval.request":
+            self._on_approval_request(payload)
         elif name == "error":
             self._on_error(payload)
         elif name.startswith("audio."):
@@ -254,6 +258,49 @@ class ImageWindow(QWidget):
         self._error_shown = True
         message = payload.get("message") or payload.get("code") or "未知错误"
         self.chat_box.show_error(str(message))
+
+    # ---------- 敏感工具审批（HITL） ----------
+    def _on_approval_request(self, payload: dict) -> None:
+        """敏感工具挂起：弹窗让用户批准/拒绝，结果经 /v1/approval 恢复本轮"""
+        tool = str(payload.get("tool") or "敏感工具")
+        reason = str(payload.get("reason") or "")
+        args = payload.get("args") or {}
+        self._turn_active = True
+        self.chat_box.to_thinking_state()
+
+        detail = reason
+        if args:
+            detail = f"{detail}\n参数：{args}" if detail else f"参数：{args}"
+        box = QMessageBox(self)
+        box.setWindowTitle("敏感工具审批")
+        box.setText(f"是否允许执行：{tool}？")
+        if detail:
+            box.setInformativeText(detail)
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        approved = box.exec() == QMessageBox.StandardButton.Yes
+        self.transport.approve(approved)
+
+    def _on_approval_result(self, payload: dict) -> None:
+        """审批恢复完成：展示回复、触发表情与整段语音（不重复流式收尾）"""
+        self._turn_active = False
+        self._error_shown = False
+        reply = str(payload.get("reply") or "")
+        emotion = str(payload.get("emotion") or "")
+        if reply:
+            self.chat_box.finalize_ai_reply(reply)
+        else:
+            self.chat_box.to_input_state()
+        if emotion:
+            drive_expression(emotion, live2d_widget=self.live2d_widget)
+        if reply:
+            try:
+                self.tts.speak(reply)
+            except Exception as exc:
+                logger.warning(f"[window]审批后语音播报失败：{exc}")
 
     def on_transport_failed(self, message: str) -> None:
         """传输层失败（后端被杀 / 断连 / 鉴权失败）：恢复输入态并提示"""

@@ -47,6 +47,8 @@ class FakeServices:
         self.turns_file = turns_file
         self.last_call = None
         self._locks = {}
+        self.approved = []
+        self.approve_exc = None
 
     def lock(self, session_id):
         return self._locks.setdefault(session_id, asyncio.Lock())
@@ -54,6 +56,12 @@ class FakeServices:
     def chat(self, session_id, text):
         self.last_call = (session_id, text)
         return self.agent.chat(text)
+
+    def approve(self, session_id, approved, modified_args=None):
+        self.approved.append((approved, modified_args))
+        if self.approve_exc is not None:
+            raise self.approve_exc
+        return dict(self.agent.result)
 
 
 def _request(services, method, path, **kwargs):
@@ -263,6 +271,20 @@ class FakeSlowStreamServices(FakeServices):
         return gen()
 
 
+class FakeApprovalStreamServices(FakeServices):
+    """流式生成到敏感工具时挂起，用于验证审批事件"""
+
+    def stream_chat(self, session_id, text):
+        def gen():
+            yield ("approval", {
+                "tool": "windows-mcp_Click-Tool",
+                "args": {"x": 10, "y": 20},
+                "reason": "该工具属于敏感操作，需要你确认后才能执行。",
+            })
+
+        return gen()
+
+
 class TestChatStreamingGraph:
     """graph 引擎：逐 token 下发 text.delta，legacy 引擎一次性下发"""
 
@@ -367,3 +389,58 @@ class TestAuthAndInterrupt:
         resp = _request(FakeServices(), "POST", "/v1/interrupt", json={"session_id": "default"})
         assert resp.status_code == 200
         assert resp.json() == {"ok": True}
+
+
+class TestApproval:
+    """敏感工具审批：挂起事件与 /v1/approval 恢复"""
+
+    def test_stream_surfaces_approval_request(self):
+        resp = _request(FakeApprovalStreamServices(), "POST", "/v1/chat",
+                        json={"text": "帮我点一下"})
+        assert resp.status_code == 200
+        events = _parse_sse(resp.text)
+        names = [name for name, _ in events]
+        assert names == ["turn.start", "state", "state", "approval.request", "state"]
+        request = dict(events)["approval.request"]
+        assert request["tool"] == "windows-mcp_Click-Tool"
+        assert request["args"] == {"x": 10, "y": 20}
+        assert request["thread_id"] == "default"
+        assert events[-1][1]["value"] == "idle"
+        assert "turn.end" not in names   # 本轮未完成，等待审批恢复
+
+    def test_approval_resumes_and_returns_result(self):
+        services = FakeServices()
+        resp = _request(services, "POST", "/v1/approval",
+                        json={"session_id": "default", "approved": True})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["approved"] is True
+        assert body["reply"] == "你好呀"
+        assert services.approved == [(True, None)]
+
+    def test_approval_with_modified_args(self):
+        services = FakeServices()
+        resp = _request(services, "POST", "/v1/approval", json={
+            "session_id": "default", "approved": True,
+            "modified_args": {"x": 99, "y": 99},
+        })
+        assert resp.status_code == 200
+        assert services.approved == [(True, {"x": 99, "y": 99})]
+
+    def test_approval_without_pending_returns_400(self):
+        services = FakeServices()
+        services.approve_exc = ValueError("当前会话没有待审批的工具调用")
+        resp = _request(services, "POST", "/v1/approval",
+                        json={"session_id": "default", "approved": True})
+        assert resp.status_code == 400
+        assert resp.json()["ok"] is False
+        assert "没有待审批" in resp.json()["message"]
+
+    def test_approval_unsupported_service_returns_400(self):
+        class _NoApprove(FakeServices):
+            approve = None
+
+        resp = _request(_NoApprove(), "POST", "/v1/approval",
+                        json={"session_id": "default", "approved": False})
+        assert resp.status_code == 400
