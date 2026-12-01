@@ -45,7 +45,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 
 ## 测试文件清单
 
-共 **32 个测试文件、408 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图、L2 记忆 / 上下文装配、HITL 审批、工具自愈、办公工具、MCP 懒加载与环境状态注入。
+共 **32 个测试文件、417 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图、L2 记忆 / 上下文装配、HITL 审批（含审批事件与恢复接口）、工具自愈、办公工具、MCP 懒加载与环境状态注入。
 
 | 测试文件 | 被测模块 | 用例数 | 覆盖要点 |
 | --- | --- | ---: | --- |
@@ -70,16 +70,16 @@ uv run pytest tests/ --cov --cov-report=term-missing
 | `test_web_search.py` | `backend/agent/tools/web_search.py` | 13 | `_strip_tags`、`web_search` mock Bing 搜索的成功/无结果/异常分支 |
 | `test_live2d_behavior.py` | `client/live2d_behavior.py` | 28 | 鼠标归一化/限幅、平滑收敛、状态机迁移、随机动作间隔与去重 |
 | `test_tts.py` | `client/voice/tts.py` | 28 | `_clean_text`、`_StreamPlayer` 会话丢弃与积压时长、状态机（connecting/ready/down）、动态分段（首段短 / 后续合并 / 尾段 flush）、背压 gate、down 不合成、致命错误停止重连、DashScope 错误块可见、流式中断韧性（部分保留 / 无音频重试一次 / 非瞬时异常上抛） |
-| `test_approval.py` | `backend/agent/graph/approval.py` | 8 | 敏感工具审批：批准执行 / 拒绝不执行 / 改参执行 / 恢复不重放 / 未配置名单透传 / windows-mcp 服务前缀整组命中 |
+| `test_approval.py` | `backend/agent/graph/approval.py` | 10 | 敏感工具审批：批准执行 / 拒绝不执行 / 改参执行 / 恢复不重放 / 未配置名单透传 / windows-mcp 服务前缀整组命中 / 流式挂起事件 / resume 续跑与无断点报错 |
 | `test_retry.py` | `backend/agent/graph/agent_node.py` | 5 | 结构化工具错误、重试上限（首次 + 2 次）、超限不调用工具、人格化兜底、错误不进历史镜像 |
 | `test_office_tools.py` | `backend/agent/tools/notes.py` | 5 | 笔记列表/读取、缺失文件、路径穿越拦截、默认临时目录 |
 | `test_mcp_lazy.py` | `backend/agent/graph/tooling.py` | 7 | 目录缓存不启进程、桩工具可重试错误、就绪转发、单服务只加载一次、致命错误、建图不同步加载 |
 | `test_env_status.py` | `backend/agent/context/builder.py`、`runner.py` | 6 | TTS down / MCP loading 提示词约束、状态注入、不写 JSON 镜像 |
 | `test_factory.py` | `backend/model_factory/factory.py` | 9 | `ChatModelFactory` 参数传递、`EmbeddingModelFactory` 桩、抽象基类 |
-| `test_server_api.py` | `backend/api/` | 23 | 健康检查、SSE 事件顺序、流式与一次性降级、长等待心跳保活、错误映射、鉴权 |
+| `test_server_api.py` | `backend/api/` | 28 | 健康检查、SSE 事件顺序、流式与一次性降级、长等待心跳保活、错误映射、鉴权、审批事件与 `/v1/approval` 恢复 |
 | `test_session.py` | `backend/core/session.py` | 12 | session_id 校验、agent 惰性创建、按会话锁隔离 |
 | `test_protocol.py` | `backend/protocol/` | 22 | 请求模型校验、SSE 事件字段与序列化 |
-| `test_transport.py` | `client/transport/` | 14 | SSE 解析、事件分发、错误与中断、`text.delta` 前背压 gate |
+| `test_transport.py` | `client/transport/` | 16 | SSE 解析、事件分发、错误与中断、`text.delta` 前背压 gate、审批提交与结果信号 |
 | `test_tracing.py` | `backend/core/tracing.py` | 6 | 回合指标统计与 JSONL 落盘 |
 
 ## 测试策略说明
@@ -112,7 +112,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 ## 测试结果
 
 ```
-408 passed
+417 passed
 ```
 
 环境：Windows + Python 3.13 + uv 管理依赖。
@@ -122,9 +122,9 @@ uv run pytest tests/ --cov --cov-report=term-missing
 platform win32 -- Python 3.13.x, pytest-9.x, pluggy-1.x
 rootdir: .../desktopAI_Hadali
 configfile: pyproject.toml: [tool.pytest.ini_options]
-collected 408 items
+collected 417 items
 
-======================= 408 passed =======================
+======================= 417 passed =======================
 ```
 
 

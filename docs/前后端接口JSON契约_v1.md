@@ -129,11 +129,22 @@
 **响应 200**
 
 ```json
-{ "ok": true, "approved": true }
+{
+  "ok": true,
+  "approved": true,
+  "emotion": "happy",
+  "reply": "已经帮你点好了。",
+  "mode": "emotion",
+  "steps": 1,
+  "tool_calls": [],
+  "latency_ms": 1832.5
+}
 ```
 
-> 当前 `SENSITIVE_TOOLS` 为空集合（本期无敏感工具），因此服务端不会真正进入挂起分支；
-> 恢复链路（`interrupt → Command(resume=...)`）由单测 `tests/test_approval.py` 与评测 M7 `evals/test_resume.py` 覆盖。
+- 成功时返回恢复后这一轮的完整结果（字段同 `turn.end`），客户端据此展示文字、触发动作与语音。
+- 没有待审批断点、或引擎不支持恢复时返回 HTTP 400：`{"ok": false, "message": "当前会话没有待审批的工具调用"}`。
+
+> 挂起发生在 `/v1/chat` 的事件流内：服务端发出 `approval.request` 后即结束该流（不发送 `turn.end`），客户端弹窗确认后再调用本接口恢复。
 > 本期该端点只做请求校验与确认（合同占位），后续接入真实恢复时不改变请求/响应结构。
 
 ---
@@ -211,7 +222,7 @@ data: <单行 JSON>
 | `tool.result` | `name: string`、`ok: boolean`、`duration_ms: number` | 与 `tool.call` 成对出现 | 同上 |
 | `turn.end` | `reply: string`、`emotion: string`、`latency_ms: number`、`first_event_ms: number` | 成功路径最后一帧业务事件 | 播报语音、记录指标 |
 | `error` | `code: string`、`message: string`、`retryable: boolean` | 任意异常 | 显示错误；**本轮不播报** |
-| `approval.request` | `thread_id: string`、`tool: string`、`args: object`、`reason: string` | 敏感工具执行前挂起时 | 弹审批框；结果通过 `POST /v1/approval` 回传。**本期不发送**（`SENSITIVE_TOOLS` 为空） |
+| `approval.request` | `thread_id: string`、`tool: string`、`args: object`、`reason: string` | 敏感工具执行前挂起时；**该事件之后本轮流结束**（无 `turn.end`） | 弹审批框；结果通过 `POST /v1/approval` 回传。当前 `windows-mcp_` 前缀整组纳入（电脑操作） |
 | `audio.start` / `audio.delta` / `audio.end` | 见 §6 | **本期不发送**（模型已定义） | 收到可忽略 |
 
 详细模型：
@@ -244,6 +255,23 @@ seq 8  tool.result  {name: "get_weather", ok: true, duration_ms: 812.4}
 seq 9  turn.end     {reply: "...", emotion: "happy", latency_ms: 1743.1, first_event_ms: 3.3}
 seq 10 state        {value: "idle"}
 ```
+
+### 4.6 敏感工具审批时序
+
+```text
+POST /v1/chat
+seq 1  turn.start        {mode: "emotion"}
+seq 2  state             {value: "thinking"}
+seq 3  state             {value: "speaking"}
+seq 4  approval.request  {thread_id: "default", tool: "windows-mcp_Click-Tool",
+                          args: {"x": 10, "y": 20}, reason: "该工具属于敏感操作…"}
+seq 5  state             {value: "idle"}        ← 本轮事件流结束，无 turn.end
+
+POST /v1/approval  {session_id: "default", approved: true}
+→ 200 {ok: true, approved: true, emotion: "happy", reply: "已经帮你点好了。", …}
+```
+
+拒绝（`approved: false`）同样会返回一条人格化说明（如「好，那我先不动它。」），本轮工具不会执行。
 
 **完整报文样例**（节选，`data` 为单行 JSON，此处为便于阅读做了换行）：
 
@@ -434,3 +462,4 @@ HADALI_SERVER_READY {"port": 1864}
 | 2026-11-23 | v1（兼容修订） | 移除多模式：删除 `/v1/modes`、`/v1/mode` 与 `ChatRequest.mode`；`turn.start.mode` 保留字段并固定为 `"emotion"`；后端路径由 `server/` 迁至 `backend/` |
 | 2026-11-29 | v1（兼容新增） | 新增 `POST /v1/approval`（敏感工具审批回传）、`ChatRequest.tts_status`（客户端语音状态上报）、`approval.request` 事件模型；`/v1/chat` 行为补充 MCP 懒加载等待提示（工具错误正文 `tool_loading`，可重试） |
 | 2026-12-01 | v1（兼容新增） | 长等待每 10s 下发 SSE 注释心跳 `: ping`（不占 `seq`）；`text.delta` 明确为增量语义（主图逐 token 下发），`text.done` 携带完整回复 |
+| 2026-12-01 | v1（兼容新增） | `approval.request` 正式启用：敏感工具挂起后事件流结束；`POST /v1/approval` 真实恢复并返回完整结果（400 = 无待审批断点） |
