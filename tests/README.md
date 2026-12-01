@@ -45,7 +45,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 
 ## 测试文件清单
 
-共 **32 个测试文件、402 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图、L2 记忆 / 上下文装配、HITL 审批、工具自愈、办公工具、MCP 懒加载与环境状态注入。
+共 **32 个测试文件、406 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图、L2 记忆 / 上下文装配、HITL 审批、工具自愈、办公工具、MCP 懒加载与环境状态注入。
 
 | 测试文件 | 被测模块 | 用例数 | 覆盖要点 |
 | --- | --- | ---: | --- |
@@ -69,7 +69,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 | `test_weather.py` | `backend/agent/tools/weather.py` | 17 | 天气/风向中文映射、`get_weather` mock 网络请求的成功/回退/异常分支 |
 | `test_web_search.py` | `backend/agent/tools/web_search.py` | 13 | `_strip_tags`、`web_search` mock Bing 搜索的成功/无结果/异常分支 |
 | `test_live2d_behavior.py` | `client/live2d_behavior.py` | 28 | 鼠标归一化/限幅、平滑收敛、状态机迁移、随机动作间隔与去重 |
-| `test_tts.py` | `client/voice/tts.py` | 24 | `_clean_text`、`_StreamPlayer` 会话丢弃与积压时长、状态机（connecting/ready/down）、动态分段（首段短 / 后续合并 / 尾段 flush）、背压 gate、down 不合成、致命错误停止重连、DashScope 错误块可见 |
+| `test_tts.py` | `client/voice/tts.py` | 28 | `_clean_text`、`_StreamPlayer` 会话丢弃与积压时长、状态机（connecting/ready/down）、动态分段（首段短 / 后续合并 / 尾段 flush）、背压 gate、down 不合成、致命错误停止重连、DashScope 错误块可见、流式中断韧性（部分保留 / 无音频重试一次 / 非瞬时异常上抛） |
 | `test_approval.py` | `backend/agent/graph/approval.py` | 6 | 敏感工具审批：批准执行 / 拒绝不执行 / 改参执行 / 恢复不重放 / 未配置名单透传 |
 | `test_retry.py` | `backend/agent/graph/agent_node.py` | 5 | 结构化工具错误、重试上限（首次 + 2 次）、超限不调用工具、人格化兜底、错误不进历史镜像 |
 | `test_office_tools.py` | `backend/agent/tools/notes.py` | 5 | 笔记列表/读取、缺失文件、路径穿越拦截、默认临时目录 |
@@ -112,7 +112,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 ## 测试结果
 
 ```
-402 passed
+406 passed
 ```
 
 环境：Windows + Python 3.13 + uv 管理依赖。
@@ -122,9 +122,9 @@ uv run pytest tests/ --cov --cov-report=term-missing
 platform win32 -- Python 3.13.x, pytest-9.x, pluggy-1.x
 rootdir: .../desktopAI_Hadali
 configfile: pyproject.toml: [tool.pytest.ini_options]
-collected 402 items
+collected 406 items
 
-======================= 402 passed =======================
+======================= 406 passed =======================
 ```
 
 
