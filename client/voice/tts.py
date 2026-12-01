@@ -314,10 +314,27 @@ def _speak_with_dashscope(text: str, session: int) -> bool:
     return _speak_with_cosyvoice_ws(dashscope, text, session)
 
 
-def _speak_with_qwen_tts(dashscope, text: str, session: int) -> bool:
+def _is_transient_network_error(exc: Exception) -> bool:
+    """是否为可重试的瞬时网络异常（读超时 / 连接中断 / 分块传输中断）"""
+    try:
+        import requests
+    except ImportError:   # dashscope 依赖 requests，正常不会走到
+        return isinstance(exc, (TimeoutError, ConnectionError))
+    return isinstance(exc, (
+        requests.exceptions.Timeout,
+        requests.exceptions.ConnectionError,
+        requests.exceptions.ChunkedEncodingError,
+    ))
+
+
+def _speak_with_qwen_tts(dashscope, text: str, session: int, _retry: bool = True) -> bool:
     """Qwen-TTS 系列（HTTP 流式）：MultiModalConversation 边收边播
 
     输出格式：首块为带 WAV 头的音频（24kHz），后续块为裸 int16 PCM。
+
+    网络韧性：
+    - 流中途超时/断流但已播出部分音频：保留已播部分并返回成功，下一段继续播；
+    - 尚未收到任何音频就失败：重试一次，仍失败才判定本段失败（由调用方转 down）。
     """
     import soundfile as sf
     import soxr
@@ -334,49 +351,65 @@ def _speak_with_qwen_tts(dashscope, text: str, session: int) -> bool:
         )
     except Exception as e:
         print(f"[TTS] qwen3-tts 合成出错: {e}")
+        if _retry and session == _player.session and _is_transient_network_error(e):
+            print("[TTS] 网络瞬时异常，重试一次")
+            return _speak_with_qwen_tts(dashscope, text, session, _retry=False)
         return False
 
     produced = False
     first = True
     rate = 24000   # Qwen-TTS 流式输出默认 24kHz
-    for chunk in response:
-        if session != _player.session:   # 会话已被新播报取代，提前退出
-            return produced
-        status = getattr(chunk, 'status_code', None)
-        if status is not None and int(status) >= 400:
-            print(f"[TTS] qwen3-tts 返回错误：status={status} "
-                  f"code={getattr(chunk, 'code', None)} "
-                  f"message={getattr(chunk, 'message', None)}")
-            return False
-        if chunk.output is None:
-            continue
-        audio = getattr(chunk.output, 'audio', None)
-        if not audio:
-            continue
-        raw = base64.b64decode(audio.data)
-        if not raw:
-            continue
-        if first:
-            # 首个音频块带 WAV 头：用 soundfile 解码并读取实际采样率
-            try:
-                wav, rate = sf.read(io.BytesIO(raw), dtype='float32')
-                pcm = np.asarray(wav, dtype=np.float32)
-                if pcm.ndim > 1:
-                    pcm = pcm[:, 0]
-            except Exception:
+    try:
+        for chunk in response:
+            if session != _player.session:   # 会话已被新播报取代，提前退出
                 return produced
-            first = False
-        else:
-            # 后续块为裸 int16 PCM
-            pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32767.0
-        produced = True
-        if rate != _StreamPlayer.SAMPLE_RATE:
-            pcm = soxr.resample(pcm, rate, _StreamPlayer.SAMPLE_RATE)
-        block = int(_StreamPlayer.SAMPLE_RATE * 0.1)
-        for i in range(0, len(pcm), block):
-            if session != _player.session:
-                break
-            _player.enqueue(pcm[i:i + block], session)
+            status = getattr(chunk, 'status_code', None)
+            if status is not None and int(status) >= 400:
+                print(f"[TTS] qwen3-tts 返回错误：status={status} "
+                      f"code={getattr(chunk, 'code', None)} "
+                      f"message={getattr(chunk, 'message', None)}")
+                return False
+            if chunk.output is None:
+                continue
+            audio = getattr(chunk.output, 'audio', None)
+            if not audio:
+                continue
+            raw = base64.b64decode(audio.data)
+            if not raw:
+                continue
+            if first:
+                # 首个音频块带 WAV 头：用 soundfile 解码并读取实际采样率
+                try:
+                    wav, rate = sf.read(io.BytesIO(raw), dtype='float32')
+                    pcm = np.asarray(wav, dtype=np.float32)
+                    if pcm.ndim > 1:
+                        pcm = pcm[:, 0]
+                except Exception:
+                    return produced
+                first = False
+            else:
+                # 后续块为裸 int16 PCM
+                pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32767.0
+            produced = True
+            if rate != _StreamPlayer.SAMPLE_RATE:
+                pcm = soxr.resample(pcm, rate, _StreamPlayer.SAMPLE_RATE)
+            block = int(_StreamPlayer.SAMPLE_RATE * 0.1)
+            for i in range(0, len(pcm), block):
+                if session != _player.session:
+                    break
+                _player.enqueue(pcm[i:i + block], session)
+    except Exception as e:
+        if not _is_transient_network_error(e):
+            raise
+        if produced:
+            # 已播出部分内容：保留该段已合成音频，保持服务可用，后续段继续
+            print(f"[TTS] 合成流中断，保留已播部分：{e}")
+            return True
+        if _retry and session == _player.session:
+            print(f"[TTS] 合成流未返回音频即中断，重试一次：{e}")
+            return _speak_with_qwen_tts(dashscope, text, session, _retry=False)
+        print(f"[TTS] 合成流中断：{e}")
+        return False
     if not produced:
         print(f"[TTS] qwen3-tts 未返回音频（model={DASHSCOPE_MODEL}, voice={DASHSCOPE_VOICE}）")
     return produced

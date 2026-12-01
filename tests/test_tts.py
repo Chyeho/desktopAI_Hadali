@@ -246,3 +246,123 @@ class TestSynthesisErrors:
         out = capsys.readouterr().out
         assert "qwen3-tts 返回错误" in out
         assert "Model not exist" in out
+
+
+def _wav_b64(seconds=0.1):
+    """生成一小段 24kHz WAV 音频并 base64 编码（模拟 DashScope 首块音频）"""
+    import base64
+    import io
+
+    import numpy as np
+    import soundfile as sf
+
+    pcm = np.zeros(int(24000 * seconds), dtype=np.float32)
+    buf = io.BytesIO()
+    sf.write(buf, pcm, 24000, format="WAV", subtype="PCM_16")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+class _AudioChunk:
+    """模拟带音频数据的正常响应块"""
+
+    status_code = 200
+
+    def __init__(self, data):
+        from types import SimpleNamespace
+        self.output = SimpleNamespace(audio=SimpleNamespace(data=data))
+
+
+class _StreamThenRaise:
+    """先吐出若干块，再抛出指定异常，模拟流中途断开"""
+
+    def __init__(self, chunks, exc):
+        self._chunks = list(chunks)
+        self._exc = exc
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._chunks:
+            return self._chunks.pop(0)
+        raise self._exc
+
+
+class _ScriptedDashscope:
+    """按脚本依次返回响应流，并记录 call 次数"""
+
+    base_http_api_url = ""
+
+    def __init__(self, responses):
+        self._responses = list(responses)
+        self.calls = 0
+        outer = self
+
+        class _MultiModalConversation:
+            @staticmethod
+            def call(**kwargs):
+                outer.calls += 1
+                return outer._responses.pop(0)
+
+        self.MultiModalConversation = _MultiModalConversation
+
+
+class TestSynthesisNetworkResilience:
+    """流式合成遇到瞬时网络异常时的韧性处理"""
+
+    def test_partial_stream_interrupt_keeps_played_audio(self, monkeypatch, capsys):
+        import requests
+
+        player = _FakePlayer()
+        player.set_session(1)
+        monkeypatch.setattr(tts, "_player", player)
+
+        exc = requests.exceptions.ReadTimeout("read timed out")
+        dashscope = _ScriptedDashscope([
+            _StreamThenRaise([_AudioChunk(_wav_b64())], exc),
+        ])
+        assert tts._speak_with_qwen_tts(dashscope, "第三句话。", 1) is True
+        assert dashscope.calls == 1   # 已播出部分，不重试
+        assert "保留已播部分" in capsys.readouterr().out
+
+    def test_timeout_before_audio_retries_once(self, monkeypatch, capsys):
+        import requests
+
+        player = _FakePlayer()
+        player.set_session(1)
+        monkeypatch.setattr(tts, "_player", player)
+
+        exc = requests.exceptions.ReadTimeout("read timed out")
+        dashscope = _ScriptedDashscope([
+            _StreamThenRaise([], exc),
+            iter([_AudioChunk(_wav_b64())]),
+        ])
+        assert tts._speak_with_qwen_tts(dashscope, "你好", 1) is True
+        assert dashscope.calls == 2
+        assert "重试一次" in capsys.readouterr().out
+
+    def test_timeout_twice_returns_false(self, monkeypatch):
+        import requests
+
+        player = _FakePlayer()
+        player.set_session(1)
+        monkeypatch.setattr(tts, "_player", player)
+
+        exc = requests.exceptions.ReadTimeout("read timed out")
+        dashscope = _ScriptedDashscope([
+            _StreamThenRaise([], exc),
+            _StreamThenRaise([], exc),
+        ])
+        assert tts._speak_with_qwen_tts(dashscope, "你好", 1) is False
+        assert dashscope.calls == 2
+
+    def test_non_transient_error_is_raised(self, monkeypatch):
+        player = _FakePlayer()
+        player.set_session(1)
+        monkeypatch.setattr(tts, "_player", player)
+
+        dashscope = _ScriptedDashscope([
+            _StreamThenRaise([], ValueError("bad request")),
+        ])
+        with pytest.raises(ValueError):
+            tts._speak_with_qwen_tts(dashscope, "你好", 1)
