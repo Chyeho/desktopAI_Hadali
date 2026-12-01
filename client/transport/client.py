@@ -85,7 +85,7 @@ class SseWorker(QThread):
 
     def __init__(self, url: str, payload: dict, headers: dict | None = None,
                  client_factory=None, close_client: bool = True,
-                 retry_delay: float = 1.0, parent=None):
+                 retry_delay: float = 1.0, text_gate=None, parent=None):
         super().__init__(parent)
         self.url = url
         self.payload = payload
@@ -93,6 +93,7 @@ class SseWorker(QThread):
         self.retry_delay = retry_delay
         self._client_factory = client_factory
         self._close_client = close_client
+        self._text_gate = text_gate
         self._cancelled = threading.Event()
         self._client: httpx.Client | None = None
         self._response = None
@@ -154,6 +155,14 @@ class SseWorker(QThread):
                         received = True
                         decoded = decode_event(message.event, message.data)
                         if decoded is not None:
+                            # 背压：文字到达前先等语音播放追上，避免音字严重脱节
+                            if decoded[0] == "text.delta" and self._text_gate is not None:
+                                try:
+                                    self._text_gate()
+                                except Exception as exc:
+                                    logger.debug(f"[transport]text gate 异常（忽略）：{exc}")
+                                if self.cancelled:
+                                    return
                             self.event.emit(*decoded)
                 return
             except httpx.HTTPStatusError as exc:
@@ -203,6 +212,8 @@ class SseTransport(Transport):
         self.session_id = session_id
         self.retry_delay = retry_delay
         self._client_factory = client_factory
+        # 可选背压 gate：每帧 text.delta 发出前调用（由 UI 注入 TTS wait_capacity）
+        self.text_gate = None
         self._worker: SseWorker | None = None
         self._shared_http: httpx.Client | None = None
         self._shared_lock = threading.Lock()
@@ -261,6 +272,7 @@ class SseTransport(Transport):
             client_factory=self._get_client,
             close_client=False,
             retry_delay=self.retry_delay,
+            text_gate=self.text_gate,
             parent=self,
         )
         worker.event.connect(self.event_received)

@@ -159,6 +159,26 @@ class TestSseWorker:
         assert events[3][1]["emotion"] == "neutral"
         assert failures == []
 
+    def test_text_gate_only_before_text_delta(self, sse_server):
+        frames = [
+            _frame("turn.start", mode="emotion"),
+            _frame("state", value="thinking"),
+            _frame("text.delta", text="你好"),
+            _frame("turn.end", reply="你好", emotion="neutral", latency_ms=10.0),
+        ]
+        base_url, _ = sse_server(frames)
+        events, gates = [], []
+        worker = SseWorker(
+            f"{base_url}/v1/chat",
+            {"session_id": "default", "text": "hi"},
+            text_gate=lambda: gates.append("gate"),
+        )
+        worker.event.connect(lambda name, data: events.append(name))
+        worker.start()
+        assert worker.wait(5000)
+        assert _wait_until(lambda: len(events) == 4)
+        assert gates == ["gate"]
+
     def test_http_error_emits_failed(self, sse_server):
         base_url, _ = sse_server([], status=401)
         failures = []

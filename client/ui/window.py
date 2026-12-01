@@ -60,7 +60,14 @@ class ImageWindow(QWidget):
         self.transport.event_received.connect(self.on_transport_event)
         self.transport.failed.connect(self.on_transport_failed)
 
+        self._bind_tts_gate()
         self._start_tts()
+
+    def _bind_tts_gate(self) -> None:
+        """把 TTS 背压 gate 注入传输层：text.delta 发出前等待语音播放追上"""
+        gate = getattr(self.tts, "wait_capacity", None)
+        if callable(gate) and hasattr(self.transport, "text_gate"):
+            self.transport.text_gate = gate
 
     # ---------- TTS（T4-A） ----------
     def _start_tts(self) -> None:
@@ -72,6 +79,18 @@ class ImageWindow(QWidget):
             starter()
         except Exception as exc:
             logger.warning(f"[window]TTS 热启动失败：{exc}")
+
+    def _begin_tts(self) -> None:
+        """回合开始即建立新播报会话，让背压 gate 从第一帧 text.delta 起生效"""
+        if self._tts_status() != "ready":
+            return
+        starter = getattr(self.tts, "begin", None)
+        if not callable(starter):
+            return
+        try:
+            starter()
+        except Exception as exc:
+            logger.warning(f"[window]TTS 会话启动失败：{exc}")
 
     def _tts_status(self) -> str:
         return str(getattr(self.tts, "status", "ready") or "ready")
@@ -170,6 +189,7 @@ class ImageWindow(QWidget):
             self._error_shown = False
             self._delta_received = False
             self._tts_streamed = False
+            self._begin_tts()
             self.chat_box.to_thinking_state()
         elif name == "state":
             self._on_state(str(payload.get("value", "")))

@@ -15,6 +15,7 @@ import itertools
 import queue
 import re
 import threading
+import time
 import traceback
 
 import numpy as np
@@ -54,8 +55,83 @@ _UNSPEAKABLE_RE = re.compile(
     ']'
 )
 
-# 句子结束标点：命中即切分，保证“够一句”就连同标点一起送合成
-_SENTENCE_END = set('。！？!?；;\n')
+# 句子结束标点：命中后还要满足段长阈值才切分，避免短句独立合成导致语气一惊一乍
+_SENTENCE_END = set('。！？!?；;\n…')
+# 紧跟标点的收尾符号：切分时一并带上，避免引号/括号落到下一段开头
+_CLOSING_CHARS = set('”’」』）)】》"\'')
+
+
+class SegmentBuffer:
+    """流式增量 → 合成段缓冲（动态分段）
+
+    - 首段：`first_min` 字符起允许在标点切分，最长 `first_max` 字硬切，保证快速开口；
+    - 后续段：至少 `min_len` 字才在标点切分，最长 `max_len` 字硬切；
+    - 短句（如「嗯。」）自动并入下一段，减少 TTS 每段重新定调造成的情绪起伏；
+    - `flush()` 返回剩余尾段。
+    """
+
+    FIRST_MIN = 6
+    FIRST_MAX = 12
+    MIN_LEN = 24
+    MAX_LEN = 48
+
+    def __init__(self, max_len: int | None = None,
+                 first_min: int = FIRST_MIN, first_max: int = FIRST_MAX,
+                 min_len: int = MIN_LEN):
+        # max_len 兼容旧调用：显式传入时视为后续段上限，且关闭短句合并
+        if max_len is not None:
+            self.first_max = max_len
+            self.max_len = max_len
+            self.first_min = 1
+            self.min_len = 1
+        else:
+            self.first_max = first_max
+            self.max_len = max_len or self.MAX_LEN
+            self.first_min = first_min
+            self.min_len = min_len
+        self._buf = ''
+        self._count = 0
+
+    def push(self, delta: str) -> list[str]:
+        """追加增量文本，返回本轮可立即合成的完整段"""
+        self._buf += delta or ''
+        segments: list[str] = []
+        while True:
+            cut = self._find_cut()
+            if cut is None:
+                break
+            piece = self._buf[:cut].strip()
+            self._buf = self._buf[cut:]
+            if piece:
+                segments.append(piece)
+                self._count += 1
+        return segments
+
+    def _find_cut(self) -> int | None:
+        """返回可切分位置（不含），无可切分点返回 None"""
+        first = self._count == 0
+        min_len = self.first_min if first else self.min_len
+        max_len = self.first_max if first else self.max_len
+        for i, ch in enumerate(self._buf):
+            n = i + 1
+            if ch in _SENTENCE_END and n >= min_len:
+                end = n
+                while end < len(self._buf) and self._buf[end] in _CLOSING_CHARS:
+                    end += 1
+                return end
+            if n >= max_len:
+                return max_len
+        return None
+
+    def flush(self) -> str:
+        """取出并清空剩余尾段（流结束时调用）"""
+        tail = self._buf.strip()
+        self._buf = ''
+        return tail
+
+    def reset(self) -> None:
+        self._buf = ''
+        self._count = 0
 
 
 class _StreamPlayer:
@@ -75,6 +151,9 @@ class _StreamPlayer:
         self._stream = None
         self._stream_lock = threading.Lock()
         self._session = None   # 当前有效会话 ID；不匹配的音频块一律丢弃
+        # 待播放音频帧数（已入队、尚未写入声卡），用于背压估算“还差几秒播完”
+        self._pending_frames = 0
+        self._cond = threading.Condition()
 
     def set_session(self, session: int):
         """设置当前有效会话 ID：只有携带该 ID 的音频块才会被播放，其余视为陈旧数据丢弃"""
@@ -103,6 +182,24 @@ class _StreamPlayer:
         if session is not None and session != self._session:
             return
         self._queue.put(pcm)
+        with self._cond:
+            self._pending_frames += len(pcm)
+            self._cond.notify_all()
+
+    def pending_seconds(self) -> float:
+        """尚未播放的音频时长（秒）；背压判断用"""
+        with self._cond:
+            return self._pending_frames / float(self.SAMPLE_RATE)
+
+    def wait_progress(self, timeout: float = 0.1) -> None:
+        """等待播放进度（有新音频写入或被清空时唤醒），最多阻塞 timeout 秒"""
+        with self._cond:
+            self._cond.wait(timeout)
+
+    def _consume(self, frames: int) -> None:
+        with self._cond:
+            self._pending_frames = max(0, self._pending_frames - frames)
+            self._cond.notify_all()
 
     def end(self, session: int = None):
         """结束当前播报：播放完队列中剩余音频后播放线程自动退出。
@@ -137,6 +234,10 @@ class _StreamPlayer:
                 self._queue.get_nowait()
             except queue.Empty:
                 break
+        # 队列已清空，待播放音频归零并唤醒背压等待方
+        with self._cond:
+            self._pending_frames = 0
+            self._cond.notify_all()
 
     def _writer(self):
         """播放线程：从队列取音频块写入声卡"""
@@ -160,6 +261,7 @@ class _StreamPlayer:
                 if chunk is None:
                     break
                 stream.write(np.asarray(chunk, dtype=np.float32).reshape(-1))
+                self._consume(len(chunk))
         except Exception as e:
             print(f"[TTS] 音频播放出错: {e}")
         finally:
@@ -318,41 +420,6 @@ def _clean_text(text: str) -> str:
     return _UNSPEAKABLE_RE.sub('', text).strip()
 
 
-class SegmentBuffer:
-    """流式增量 → 合成段缓冲
-
-    按句子结束标点切分；无标点时按 `max_len` 硬切，兼顾自然度与延迟（D13）。
-    `flush()` 返回剩余尾段。
-    """
-
-    def __init__(self, max_len: int = 40):
-        self.max_len = max_len
-        self._buf = ''
-
-    def push(self, delta: str) -> list[str]:
-        """追加增量文本，返回本轮可立即合成的完整段"""
-        self._buf += delta or ''
-        segments: list[str] = []
-        start = 0
-        for i, ch in enumerate(self._buf):
-            if ch in _SENTENCE_END or (i - start + 1) >= self.max_len:
-                piece = self._buf[start:i + 1].strip()
-                if piece:
-                    segments.append(piece)
-                start = i + 1
-        self._buf = self._buf[start:]
-        return segments
-
-    def flush(self) -> str:
-        """取出并清空剩余尾段（流结束时调用）"""
-        tail = self._buf.strip()
-        self._buf = ''
-        return tail
-
-    def reset(self) -> None:
-        self._buf = ''
-
-
 # 合成队列哨兵
 _END_SIGNAL = object()
 _STOP_SIGNAL = object()
@@ -380,6 +447,13 @@ class TTSService:
 
     # 连续合成失败达到该阈值即视为致命错误，停止自动重连
     FATAL_FAILURE_THRESHOLD = 3
+
+    # 背压：未播放音频最多领先该秒数，超过则暂停上游 token 下发
+    def _max_ahead_seconds(self) -> float:
+        try:
+            return max(0.0, float(_ENV.get('TTS_MAX_AHEAD_SECONDS', '6') or 6))
+        except ValueError:
+            return 6.0
 
     # ---------- 状态 ----------
     @property
@@ -518,6 +592,26 @@ class TTSService:
         if session is not None:
             self._synth_queue.put((session, _END_SIGNAL))
 
+    def wait_capacity(self, timeout: float | None = None) -> None:
+        """背压 gate：本轮语音积压超过阈值时阻塞调用线程，直到播放追上。
+
+        - 仅在 `ready` 且本轮已进入流式合成时生效；
+        - `down` / 未开始 / 已打断（会话变化）立即放行；
+        - 由 SSE 消费线程调用，不阻塞 UI。
+        """
+        if self._status != STATUS_READY or not self._streaming:
+            return
+        session = _player.session
+        deadline = None if timeout is None else time.monotonic() + timeout
+        max_ahead = self._max_ahead_seconds()
+        while (self._streaming and self._status == STATUS_READY
+               and _player.session == session):
+            if _player.pending_seconds() <= max_ahead:
+                return
+            if deadline is not None and time.monotonic() >= deadline:
+                return
+            _player.wait_progress(0.1)
+
     def speak(self, text: str) -> None:
         """播报一段完整文本（非阻塞）：内部分句后按顺序合成"""
         text = _clean_text(text)
@@ -572,6 +666,11 @@ def feed(delta: str) -> bool:
 
 def flush() -> None:
     _service.flush()
+
+
+def wait_capacity(timeout: float | None = None) -> None:
+    """背压 gate（供传输层在发出 text.delta 前调用）"""
+    _service.wait_capacity(timeout)
 
 
 def speak(text: str) -> None:

@@ -64,20 +64,44 @@ class TestStreamPlayer:
 
 
 class TestSegmentBuffer:
-    def test_split_by_punctuation(self):
+    def test_first_short_sentence_merges_until_threshold(self):
         buf = tts.SegmentBuffer()
-        assert buf.push("你好。今天天气不错！") == ["你好。", "今天天气不错！"]
+        # 首段至少 6 字才在标点切；「你好。」只有 3 字，先合并
+        assert buf.push("你好。") == []
+        assert buf.push("今天天气不错。") == ["你好。今天天气不错。"]
+
+    def test_first_segment_hard_cut(self):
+        buf = tts.SegmentBuffer()
+        assert buf.push("一" * 20) == ["一" * 12]
+
+    def test_later_segments_require_min_length(self):
+        buf = tts.SegmentBuffer()
+        assert buf.push("你好。今天天气不错。") == ["你好。今天天气不错。"]
+        # 后续段至少 24 字才切，短句继续合并
+        assert buf.push("好。") == []
+        segment = buf.push("一" * 30 + "。")
+        assert segment == ["好。" + "一" * 30 + "。"]
+
+    def test_later_segment_hard_cut(self):
+        buf = tts.SegmentBuffer()
+        buf.push("你好。今天天气不错。")
+        assert buf.push("一" * 60) == ["一" * 48]
+        assert buf.flush() == "一" * 12
 
     def test_keeps_incomplete_tail(self):
         buf = tts.SegmentBuffer()
-        assert buf.push("你好。今天") == ["你好。"]
-        assert buf.flush() == "今天"
+        assert buf.push("你好。今天") == []
+        assert buf.flush() == "你好。今天"
 
     def test_split_by_max_length_without_punctuation(self):
         buf = tts.SegmentBuffer(max_len=10)
         segments = buf.push("一" * 25)
         assert [len(s) for s in segments] == [10, 10]
         assert buf.flush() == "一" * 5
+
+    def test_trailing_quote_follows_punctuation(self):
+        buf = tts.SegmentBuffer()
+        assert buf.push("你好。今天天气不错。”") == ["你好。今天天气不错。”"]
 
     def test_flush_empty_returns_empty(self):
         buf = tts.SegmentBuffer()
@@ -128,19 +152,70 @@ class TestSpeechGating:
 
         service = tts.TTSService()
         service._set_ready()
-        assert service.feed("你好。今天") is True
+        assert service.feed("今天天气不错。我们出去走走吧。") is True
 
         items = []
         while not service._synth_queue.empty():
             items.append(service._synth_queue.get_nowait())
-        assert items[0][1] == "你好。"
+        assert items[0][1] == "今天天气不错。"
 
         service.flush()
         remaining = []
         while not service._synth_queue.empty():
             remaining.append(service._synth_queue.get_nowait())
-        assert remaining[0][1] == "今天"
+        assert remaining[0][1] == "我们出去走走吧。"
         assert remaining[-1][1] is tts._END_SIGNAL
+
+
+class _BacklogPlayer(_FakePlayer):
+    """可控制积压时长的播放器替身"""
+
+    def __init__(self, seconds):
+        super().__init__()
+        self.seconds = seconds
+        self.waits = 0
+
+    def pending_seconds(self):
+        return self.seconds
+
+    def wait_progress(self, timeout=0.1):
+        self.waits += 1
+        self.seconds = 0
+
+
+class TestBackpressure:
+    def test_waits_until_backlog_drains(self, monkeypatch):
+        player = _BacklogPlayer(30.0)
+        player.set_session(1)
+        monkeypatch.setattr(tts, "_player", player)
+        service = tts.TTSService()
+        service._set_ready()
+        service._streaming = True
+
+        service.wait_capacity()
+        assert player.waits >= 1
+        assert player.pending_seconds() == 0
+
+    def test_down_returns_immediately(self, monkeypatch):
+        player = _BacklogPlayer(30.0)
+        player.set_session(1)
+        monkeypatch.setattr(tts, "_player", player)
+        service = tts.TTSService()
+        service._set_down("down")
+        service._streaming = True
+
+        service.wait_capacity()
+        assert player.waits == 0
+
+    def test_not_streaming_returns_immediately(self, monkeypatch):
+        player = _BacklogPlayer(30.0)
+        player.set_session(1)
+        monkeypatch.setattr(tts, "_player", player)
+        service = tts.TTSService()
+        service._set_ready()
+
+        service.wait_capacity()
+        assert player.waits == 0
 
 
 class _ErrorChunk:

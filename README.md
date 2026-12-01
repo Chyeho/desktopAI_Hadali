@@ -1,6 +1,6 @@
 # DesktopAI_Hadali
 
-基于 PySide6 + Live2D 的桌面情感陪伴 AI 助手「哈达莉」。形象为 Live2D 模型（HiYori），对话引擎以 LangGraph 情感陪伴主图为核心（兼容任意 OpenAI 协议大模型），具备感知门控、ReAct 工具循环、情感标签驱动的表情动画、可换源 TTS 语音播报与可选 MCP 工具扩展。哈达莉专注于日常陪伴聊天与情绪回应。
+基于 PySide6 + Live2D 的桌面情感陪伴 AI 助手「哈达莉」。形象为 Live2D 模型（HiYori），对话引擎以 LangGraph 情感陪伴主图为核心（兼容任意 OpenAI 协议大模型），具备感知门控、ReAct 工具循环、情感标签驱动的表情动画、qwen3-tts 流式语音播报与可选 MCP 工具扩展。哈达莉专注于日常陪伴聊天与情绪回应。
 
 ## 功能特性
 
@@ -14,7 +14,7 @@
 - 分层记忆：L3 会话热缓存 + L2 结构化事实库（`chat_history/facts.json`），偏好改口自动覆盖旧值（遗忘感知）
 - 上下文装配器：人格 + 画像前置、关系摘要中段、最近对话/工具后缀；超预算按优先级裁剪，人格底座永不裁剪
 - 工具上下文提炼归档：工具结果加 `[Tool: name]` 标签并截断，只有价值事实写入 L2，原始日志不污染记忆
-- 语音播报：qwen3-tts 单例状态机（`connecting/ready/down`）+ 分段流式合成；失败只出文字，不回落其他音色
+- 语音播报：qwen3-tts 单例状态机（`connecting/ready/down`）+ 动态分段流式合成（首段短、后续 24~48 字、短句合并）+ 音频背压（文字最多领先语音约 6 秒）；失败只出文字，不回落其他音色
 - 环境感知：客户端随请求上报 `tts_status`，后端结合 MCP 加载状态注入提示词，以人格化语言解释「声音 / 工具暂不可用」
 - 情感动画：10 种情感标签映射到 6 组 HiYori 动作，播完平滑回到常态
 - Live2D 自然表现：眼睛/头部跟随鼠标，空闲 8~15 秒随机播放动作组，AI 表情动作始终优先
@@ -94,6 +94,7 @@ DASHSCOPE_VOICE=Cherry
 | `MCP_CONFIG_PATH` | `config/mcp_servers.json` | MCP 配置文件路径（生成工具目录用） |
 | `MCP_CATALOG_PATH` | `config/mcp_catalog.json` | MCP 工具目录缓存路径（运行时生成，已 gitignore） |
 | `MCP_LOAD_TIMEOUT` | `30` | 单个 MCP 服务后台加载超时（秒） |
+| `TTS_MAX_AHEAD_SECONDS` | `6` | 文字最多领先语音的秒数；越小音字越同步、文字出现越慢 |
 
 ### 3. MCP 配置（非强制）
 
@@ -129,7 +130,12 @@ DASHSCOPE_VOICE=Cherry
          "transport": "stdio",
          "command": "npx",
          "args": ["-y", "@upstash/context7-mcp"]
-       }
+       },
+       "windows-mcp": {
+         "transport": "stdio",
+         "command": "uvx",
+         "args": ["windows-mcp"]
+       },
      }
    }
    ```
