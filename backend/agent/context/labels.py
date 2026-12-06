@@ -9,7 +9,7 @@ from __future__ import annotations
 from backend.agent.context.budget import TOOL_RESULT_MAX_TOKENS, estimate_tokens
 
 TOOL_LABEL_TEMPLATE = "[Tool: {name}]\n{content}"
-# L0 向量回查预留标签：本阶段只定义常量、不注入（归 6_生态扩展与评测工程化）
+# L0 深度回查标签：注入召回片段时由 retrieve.format_hits 使用（T1）
 SCOPE_HISTORY_LABEL = "[Scope: history]"
 TRUNCATION_MARK = "…（工具结果已截断）"
 

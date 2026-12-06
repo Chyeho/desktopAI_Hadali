@@ -2,7 +2,7 @@
 
 对应架构 §4「预算动态分配」与决策 D6：
 - 人格段固定小比例、**永不裁剪**；
-- 超预算裁剪顺序：工具结果 → 旧对话 → 关系摘要细节；
+- 超预算裁剪顺序：L0 召回片段 → 工具结果 → 旧对话 → 关系摘要细节；
 - 关系摘要**标题**永不裁剪，只裁其后的细节行。
 '''
 from __future__ import annotations
@@ -61,6 +61,7 @@ def trim_to_budget(segments: list[Segment],
     record = {
         "before_tokens": total_tokens(segments),
         "after_tokens": 0,
+        "dropped_recall": 0,
         "dropped_tools": 0,
         "dropped_dialogs": 0,
         "trimmed_relation": False,
@@ -68,6 +69,14 @@ def trim_to_budget(segments: list[Segment],
 
     def over_budget() -> int:
         return total_tokens(kept) - budget
+
+    # 阶段零：L0 召回片段（背景信息，优先让位于当前对话与工具结果）
+    if over_budget() > 0:
+        for segment in [s for s in kept if s.kind == "recall" and not s.pinned]:
+            if over_budget() <= 0:
+                break
+            kept.remove(segment)
+            record["dropped_recall"] += 1
 
     # 阶段一：工具结果（从旧到新）
     if over_budget() > 0:

@@ -25,6 +25,7 @@ uv run pytest evals/test_memory_reliability.py -q
 uv run pytest evals/test_facts.py -q
 uv run pytest evals/test_context_cases.py -q
 uv run pytest evals/test_resume.py -q
+uv run pytest evals/test_recall.py -q
 
 # 单条用例
 uv run pytest evals/ -q -k routing_game_confide_02
@@ -74,6 +75,7 @@ evals/
 │   ├── fact_cases.py      # 事实提取 / 覆盖 / 噪声过滤
 │   ├── context_cases.py   # 上下文标签 / 人格注入 / 技术不串味
 │   ├── resume_cases.py    # M7 打断恢复（HITL 审批挂起 + 恢复）
+│   ├── recall_cases.py    # L0 深度回查（固定召回注入）
 │   └── tool_defs.py       # 本地假工具（不联网）
 ├── runners/graph_runner.py# 脚本化 LLM + 主图运行 + 统一断言 + 记忆/事实执行器
 ├── probes/                # 探针实现
@@ -96,6 +98,7 @@ evals/
 ├── test_facts.py          # 事实提取 / 覆盖
 ├── test_context_cases.py  # 上下文工程
 ├── test_resume.py         # M7 打断恢复
+├── test_recall.py         # L0 深度回查
 ├── test_persona_judge.py  # 人格 / 切换 rubric 冒烟（judge，默认 skip）
 ├── live/
 │   └── test_live_smoke.py # E3 实时冒烟（RUN_LIVE_EVALS=1）
@@ -107,7 +110,7 @@ evals/
 ```python
 {
     "id": "routing_game_explicit_01",
-    "category": "routing",              # routing / time / tool / resilience / stream / memory / memory_reliability / fact / context / resume
+    "category": "routing",              # routing / time / tool / resilience / stream / memory / memory_reliability / fact / context / resume / history_recall
     "description": "明确请求来一局五子棋 → game",
     "input": "陪我玩一局五子棋吧",
     "scripted_reply": "我还在学习下棋呢，暂时还不能陪你玩。",
@@ -137,6 +140,8 @@ evals/
   用例字段 `first_turns` / `first_steps` / `second_steps`，或用 `seed_history` 直接构造历史文件。
 - `run_fact_case`：`facts_contain` / `facts_forbid`（检查提炼结果而非原始日志）；用例字段 `turns` / `steps`。
 - `run_case`（上下文）：`prompt_contains` / `prompt_forbid` / `tool_label_in_prompt` 断言最后一次送入模型的上下文。
+- `run_recall_case`（L0 深度回查）：用例字段 `recall_hits`（固定召回结果，不依赖真实 embedding）；
+  断言复用 `prompt_contains` / `prompt_forbid`，新增 `recall_in_prompt`（True 要求至少一个 `[Scope: history]`，False 要求不出现）。
 
 约定：
 
@@ -159,6 +164,8 @@ evals/
 - 上下文（context）：工具结果注入上下文附 `[Tool: name]` 标签；人格底座前置注入；技术细节不串进情感回应。
 - M7 打断恢复（`resume`）：工具调用间 `interrupt()` → `Command(resume=...)` 恢复；
   断言已完成的工具不重放（副作用计数为 1）、未配置敏感工具时不挂起、最终回复人格段仍在。
+- L0 深度回查（`history_recall`）：固定召回结果注入后，上下文含 `[Scope: history]` 与关键片段，
+  技术细节不串味；空召回时不注入任何片段（行为与无 L0 一致）。
 - M1 工具补充：命中办公关键词时实际绑定工具追加 office 只读组，闲聊不追加（按需加载）。
 - live：真实模型的闲聊 / 时间 / 工具三条冒烟，仅校验结构与过滤契约。
 - judge：人格 / 切换自然度 rubric 冒烟，默认 skip（`RUN_JUDGE_EVALS=1` 启用），结果不进门控。

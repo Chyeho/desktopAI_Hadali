@@ -20,7 +20,19 @@ from langchain_core.messages import (
 from langgraph.types import Command
 
 from backend.agent.history import HistoryStore
-from backend.agent.memory import FactExtractor, FactStore, load_profile, upsert_facts
+from backend.agent.memory import (
+    FactExtractor,
+    FactStore,
+    VectorStore,
+    format_hits,
+    load_profile,
+    upsert_facts,
+)
+from backend.agent.memory.vector_store import (
+    DEFAULT_THRESHOLD,
+    DEFAULT_TOP_K,
+    VECTOR_INDEX_ENV,
+)
 from backend.agent.turn import TurnResult
 from backend.agent.graph.emotion import EmotionStreamFilter, parse_emotion_tag
 from backend.agent.graph.main_graph import build_main_graph
@@ -35,6 +47,28 @@ from utils.time_utils import (
 
 # 允许把 token 转发到 UI 的节点（agent 与游戏占位节点）
 STREAM_FORWARD_NODES = {"agent", "game_notice"}
+
+# L0 自动回查开关：默认开启；评测 / 单测可设 0 关闭，保证无召回时行为与基线一致
+VECTOR_RECALL_ENABLED_ENV = "VECTOR_RECALL_ENABLED"
+_DISABLED_VALUES = {"0", "false", "off", "no"}
+
+
+def _vector_recall_enabled() -> bool:
+    '''读取 L0 自动回查开关（环境变量，默认开启）'''
+    raw = os.getenv(VECTOR_RECALL_ENABLED_ENV)
+    return (raw or "").strip().lower() not in _DISABLED_VALUES
+
+
+def _default_vector_store(history_file: str | None) -> VectorStore | None:
+    '''按历史文件目录推导索引目录；VECTOR_INDEX_PATH 可覆盖；关闭时返回 None'''
+    if not _vector_recall_enabled():
+        return None
+    path = os.getenv(VECTOR_INDEX_ENV)
+    if not path and history_file:
+        path = os.path.join(os.path.dirname(history_file) or ".", "vector_index")
+    if not path:
+        return None
+    return VectorStore(path)
 
 
 def _clean_history(messages: list[BaseMessage]) -> list[BaseMessage]:
@@ -87,7 +121,8 @@ class CompanionGraphAgent:
                  graph: Any = None, time_format: str | None = None,
                  history_file: str | None = None,
                  fact_store: FactStore | None = None,
-                 fact_extractor: FactExtractor | None = None):
+                 fact_extractor: FactExtractor | None = None,
+                 vector_store: VectorStore | None = None):
         self.time_format = time_format or os.getenv("GRAPH_TIME_FORMAT") or DEFAULT_TIME_FORMAT
         self.graph = graph or build_main_graph(llm, system_prompt, time_format=self.time_format)
         # JSON 历史镜像：用于进程重启后恢复；为空时纯内存运行
@@ -102,10 +137,17 @@ class CompanionGraphAgent:
         else:
             self.fact_store = None
         self.fact_extractor = fact_extractor or FactExtractor()
+        # L0 向量库：显式注入优先（评测用固定召回）；否则按历史文件目录自动创建。
+        # 纯内存运行且未注入时关闭回查，避免测试污染真实索引。
+        self.vector_store = (
+            vector_store if vector_store is not None else _default_vector_store(history_file)
+        )
         # 当前线程的消息镜像（与 checkpointer 内容保持一致，便于调试与统计）
         self.messages: list[BaseMessage] = []
         # 已完成历史注入的 thread_id，避免重复注入
         self._restored_threads: set[str] = set()
+        # 每个会话已写入 L0 索引的消息数，避免重复索引与跨进程重复写入
+        self._indexed_counts: dict[str, int] = {}
 
     def set_mode(self, mode_name: str) -> None:
         '''单模式引擎：保留接口兼容，切换请求只记录日志'''
@@ -133,15 +175,21 @@ class CompanionGraphAgent:
             if prior:
                 logger.info(f"[graph.runner]会话 {session_id} 从 JSON 恢复 {len(prior)} 条历史")
 
+        # 恢复的历史视为「已索引」，避免进程重启后重复写入 L0
+        self._indexed_counts.setdefault(session_id, len(prior))
+
         human = HumanMessage(content=with_user_time(user_input, fmt=self.time_format))
         base_len = len(self.messages) + 1
         # L2 画像每轮刷新注入（改口后当轮即可生效）；task_* 显式置空以清空上轮任务作用域
         profile = load_profile(self.fact_store) if self.fact_store is not None else None
+        # L0 深度回查：按本轮用户输入检索久远片段，带 [Scope: history] 注入后缀动态段
+        recall_context = self._recall(session_id, user_input)
         state = {
             "messages": [*prior, human],
             "route": "chat",
             "game_request": None,
             "memory_context": profile or None,
+            "recall_context": recall_context or None,
             "task_brief": None,
             "task_scope": None,
             # 环境状态只进 state 与提示词，不写 JSON 镜像（D14）
@@ -150,21 +198,69 @@ class CompanionGraphAgent:
         }
         return state, base_len
 
-    def _mirror_history(self, messages: list[BaseMessage]) -> None:
+    def _recall(self, session_id: str, user_input: str) -> list[str]:
+        '''检索 L0 召回片段；索引不可用或异常时返回空列表，不阻断对话'''
+        if self.vector_store is None:
+            return []
+        try:
+            hits = self.vector_store.search(
+                user_input,
+                top_k=DEFAULT_TOP_K,
+                threshold=DEFAULT_THRESHOLD,
+                session_id=session_id,
+            )
+            return format_hits(hits)
+        except Exception as e:
+            logger.warning(f"[graph.runner]L0 召回失败，本轮跳过：{e}")
+            return []
+
+    def _mirror_history(self, messages: list[BaseMessage],
+                        session_id: str | None = None) -> None:
         '''把图状态镜像到 JSON 文件（裁剪由 HistoryStore 负责）
 
         顺序对应架构 §3.4：先用 FactExtractor 从本轮消息（含工具结果）提炼
-        有价值的事实写入 L2，再剥离工具中间消息写镜像。原始 ToolMessage 仍按
-        现状剥离，M6「恢复时无 role=tool 非法请求」不回退。
+        有价值的事实写入 L2，再剥离工具中间消息写镜像和 L0 向量索引。原始
+        ToolMessage 仍按现状剥离，M6「恢复时无 role=tool 非法请求」不回退。
         '''
         self.messages = list(messages)
         self._record_facts(messages)
+        self._index_turns(session_id, messages)
         if self.history is None:
             return
         try:
             self.history.replace(_clean_history(self.messages))
         except Exception as e:
             logger.error(f"[graph.runner]历史镜像写入失败：{str(e)}")
+
+    def _index_turns(self, session_id: str | None, messages: list[BaseMessage]) -> None:
+        '''把本轮新增的 human / ai 消息写入 L0 索引；异常不阻断对话
+
+        只索引 ``_indexed_counts`` 之后的新消息：恢复的历史视为已存在，
+        避免进程重启后重复写入；工具 / 系统消息不入库。
+        '''
+        if self.vector_store is None or not session_id:
+            return
+        try:
+            cleaned = _clean_history(messages)
+            start = self._indexed_counts.get(session_id, 0)
+            if start >= len(cleaned):
+                return
+            pending = cleaned[start:]
+            humans = sum(1 for m in cleaned[:start] if isinstance(m, HumanMessage))
+            hcount = humans
+            buckets: dict[int, list[BaseMessage]] = {}
+            for message in pending:
+                if isinstance(message, HumanMessage):
+                    hcount += 1
+                if not isinstance(message, (HumanMessage, AIMessage)):
+                    continue
+                turn_index = max(hcount, humans + 1)
+                buckets.setdefault(turn_index, []).append(message)
+            for turn_index, group in buckets.items():
+                self.vector_store.add_turn(session_id, turn_index, group)
+            self._indexed_counts[session_id] = len(cleaned)
+        except Exception as e:
+            logger.warning(f"[graph.runner]L0 索引写入失败，本轮跳过：{e}")
 
     def _record_facts(self, messages: list[BaseMessage]) -> None:
         '''把消息中可提炼的事实归档到 L2；事实库异常不阻断对话'''
@@ -206,7 +302,7 @@ class CompanionGraphAgent:
         result = self.graph.invoke(state, self._config(session_id))
         all_messages = list(result.get("messages") or self.messages)
         new_messages = all_messages[base_len:]
-        self._mirror_history(all_messages)
+        self._mirror_history(all_messages, session_id)
 
         return self._build_result(all_messages, new_messages, started_at)
 
@@ -263,11 +359,11 @@ class CompanionGraphAgent:
         interrupts = final_state.get("__interrupt__") or []
         if interrupts:
             # 敏感工具审批：镜像历史后把挂起信息交给路由，由 /v1/approval 恢复
-            self._mirror_history(all_messages)
+            self._mirror_history(all_messages, session_id)
             yield ("approval", getattr(interrupts[0], "value", interrupts[0]))
             return
 
-        self._mirror_history(all_messages)
+        self._mirror_history(all_messages, session_id)
         yield ("done", self._build_result(all_messages, new_messages, started_at))
 
     def resume(self, session_id: str, approved: bool,
@@ -291,5 +387,5 @@ class CompanionGraphAgent:
         result = self.graph.invoke(Command(resume=decision), config)
         all_messages = list(result.get("messages") or self.messages)
         new_messages = all_messages[base_len:]
-        self._mirror_history(all_messages)
+        self._mirror_history(all_messages, session_id)
         return self._build_result(all_messages, new_messages, started_at)

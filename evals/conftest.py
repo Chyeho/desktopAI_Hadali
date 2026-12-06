@@ -14,6 +14,18 @@ def isolate_mcp(monkeypatch, tmp_path):
     yield
 
 
+@pytest.fixture(autouse=True)
+def isolate_vector_recall(monkeypatch, tmp_path):
+    '''默认关闭自动 L0 回查，保证既有确定性用例（M6 / M8）行为与基线一致
+
+    L0 用例通过 ``run_recall_case`` 注入固定召回结果，不依赖真实索引；
+    需要验证真实索引的用例可显式构造 ``VectorStore(tmp_path)``。
+    '''
+    monkeypatch.setenv("VECTOR_RECALL_ENABLED", "0")
+    monkeypatch.setenv("VECTOR_INDEX_PATH", str(tmp_path / "vector_index"))
+    yield
+
+
 def pytest_collection_modifyitems(config, items):
     '''judge 类用例默认跳过，避免破坏「默认无 API Key、无网络」基线（D8）'''
     if os.getenv("RUN_JUDGE_EVALS") == "1":

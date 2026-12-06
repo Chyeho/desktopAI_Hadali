@@ -1,11 +1,13 @@
 '''上下文装配器：缓存边界划分 + 预算裁剪 + 工具标签
 
-固定三段（对应架构 §4 / 决策 D5）：
+固定四段（对应架构 §4 / 决策 D5、D2）：
 1. 前置：人格设定 + 全局用户画像（跨轮稳定，KV-Cache 友好，永不裁剪）；
 2. 中段：关系状态摘要（首行标题永不裁剪）；
-3. 后缀：最近对话 + 工具结果（带 ``[Tool: name]`` 标签，超预算先裁）。
+3. 动态：L0 召回片段（``[Scope: history]``，作为后缀动态段，超预算先裁）；
+4. 后缀：最近对话 + 工具结果（带 ``[Tool: name]`` 标签，超预算先裁）。
 
-``profile`` 为空且无关系摘要时，输出等价于旧行为 ``[SystemMessage(prompt), *messages]``。
+``profile`` 为空、无关系摘要且无召回时，输出等价于旧行为
+``[SystemMessage(prompt), *messages]``。
 '''
 from __future__ import annotations
 
@@ -71,6 +73,11 @@ def build_segments(state: dict, system_prompt: str = "",
     if env_text:
         segments.append(Segment("system", env_text, "env", pinned=True))
 
+    # L0 深度回查：召回片段带 [Scope: history]，作为动态后缀段注入（受预算裁剪）
+    recall_lines = state.get("recall_context") or []
+    if recall_lines:
+        segments.append(Segment("system", "\n".join(recall_lines), "recall"))
+
     for message in state.get("messages") or []:
         if isinstance(message, ToolMessage):
             segment = Segment(
@@ -92,7 +99,7 @@ def _to_messages(segments: list[Segment]) -> list[BaseMessage]:
     '''把裁剪后的装配段还原为消息列表（工具段重建以注入标签/截断）'''
     messages: list[BaseMessage] = []
     for segment in segments:
-        if segment.kind in ("persona", "relation"):
+        if segment.kind in ("persona", "relation", "recall"):
             messages.append(SystemMessage(content=segment.content))
         elif isinstance(segment.message, ToolMessage):
             messages.append(ToolMessage(

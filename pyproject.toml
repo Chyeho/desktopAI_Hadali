@@ -25,6 +25,7 @@ dependencies = [
     "langgraph-jev-router==0.2.0",
     "langchain-mcp-adapters>=0.3.2",
     "mcp>=1.30.0",
+    "lancedb>=0.42.1",
 ]
 
 [dependency-groups]
