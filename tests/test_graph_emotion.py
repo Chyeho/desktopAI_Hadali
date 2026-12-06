@@ -64,6 +64,28 @@ class TestParseEmotionTag:
         assert emotion == "relaxed"
         assert reply == ""
 
+    def test_bare_emotion_tag(self):
+        """模型省略 emotion: 前缀时输出 [happy]，也必须剥离"""
+        emotion, reply = parse_emotion_tag("[happy]哦哦，打游戏放松一下挺好的～")
+        assert emotion == "happy"
+        assert reply == "哦哦，打游戏放松一下挺好的～"
+
+    def test_bare_emotion_tag_fullwidth(self):
+        emotion, reply = parse_emotion_tag("［relaxed］那就好～")
+        assert emotion == "relaxed"
+        assert reply == "那就好～"
+
+    def test_bare_emotion_tag_parentheses(self):
+        emotion, reply = parse_emotion_tag("（shy）你好呀")
+        assert emotion == "shy"
+        assert reply == "你好呀"
+
+    def test_bare_non_emotion_bracket_passthrough(self):
+        """普通方括号文本不能被当成情绪标签"""
+        emotion, reply = parse_emotion_tag("[笑哭] 哈哈")
+        assert emotion == "neutral"
+        assert reply == "[笑哭] 哈哈"
+
 
 class TestEmotionStreamFilter:
     """EmotionStreamFilter 流式剥离"""
@@ -145,6 +167,24 @@ class TestEmotionStreamFilter:
         filter_ = EmotionStreamFilter()
         assert filter_.feed("`[笑哭]`") == "`[笑哭]`"
 
+    def test_bare_tag_in_one_token(self):
+        filter_ = EmotionStreamFilter()
+        assert filter_.feed("[happy]哦哦，打游戏挺好") == "哦哦，打游戏挺好"
+
+    def test_bare_tag_split_across_tokens(self):
+        filter_ = EmotionStreamFilter()
+        outputs = [
+            filter_.feed("[hap"),
+            filter_.feed("py]"),
+            filter_.feed("那就好～"),
+        ]
+        assert "".join(outputs) == "那就好～"
+
+    def test_bare_non_emotion_bracket_in_stream(self):
+        filter_ = EmotionStreamFilter()
+        outputs = [filter_.feed("[笑哭]"), filter_.feed(" 哈哈")]
+        assert "".join(outputs) == "[笑哭] 哈哈"
+
 
 class TestBuildResultReply:
     """_build_result 必须返回剥离标签的干净 reply"""
@@ -160,6 +200,12 @@ class TestBuildResultReply:
         result = self._agent()._build_result([message], [], time.perf_counter())
         assert result["reply"] == "我在听呢"
         assert result["emotion"] == "neutral"
+
+    def test_reply_strips_bare_tag(self):
+        message = AIMessage(content="[happy]哦哦，打游戏挺好")
+        result = self._agent()._build_result([message], [], time.perf_counter())
+        assert result["reply"] == "哦哦，打游戏挺好"
+        assert result["emotion"] == "happy"
 
     def test_reply_clean_and_emotion_kept_from_kwargs(self):
         message = AIMessage(

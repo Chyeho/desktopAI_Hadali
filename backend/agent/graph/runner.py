@@ -73,18 +73,28 @@ def _default_vector_store(history_file: str | None) -> VectorStore | None:
 
 
 def _clean_history(messages: list[BaseMessage]) -> list[BaseMessage]:
-    '''剔除工具中间消息，避免跨轮/跨进程恢复出非法消息序列
+    '''剔除工具中间消息并清洗 AI 回复开头的情绪标签
 
     OpenAI 协议要求 role=tool 的消息必须紧跟在带 tool_calls 的 assistant
     消息之后。JSON 镜像裁剪可能截断这对消息，重启后注入就会触发
     "Messages with role 'tool' must be a response to a preceding message
     with 'tool_calls'"。工具调用只是中间过程，不参与长期记忆，直接剥离。
+
+    历史里可能残留旧版本未剥离的 ``[happy]`` / ``[emotion:happy]`` 前缀，
+    恢复后会被模型当成示范继续模仿，因此统一在读写镜像前剥离。
     '''
-    return [
-        m for m in messages
-        if not isinstance(m, ToolMessage)
-        and not (isinstance(m, AIMessage) and getattr(m, "tool_calls", None))
-    ]
+    cleaned: list[BaseMessage] = []
+    for m in messages:
+        if isinstance(m, ToolMessage):
+            continue
+        if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+            continue
+        if isinstance(m, AIMessage) and isinstance(m.content, str):
+            _, body = parse_emotion_tag(m.content)
+            if body != m.content:
+                m = m.model_copy(update={"content": body})
+        cleaned.append(m)
+    return cleaned
 
 
 def _collect_turn_metrics(new_messages: list[BaseMessage]) -> dict:

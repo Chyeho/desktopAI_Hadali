@@ -45,7 +45,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 
 ## 测试文件清单
 
-共 **36 个测试文件、455 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图、L2 记忆 / L0 向量回查、上下文装配、HITL 审批（含审批事件与恢复接口）、工具自愈、办公工具、MCP 懒加载与环境状态注入、可选 LangSmith 追踪与评测门控。
+共 **36 个测试文件、465 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图、L2 记忆 / L0 向量回查、上下文装配、HITL 审批（含审批事件与恢复接口）、工具自愈、办公工具、MCP 懒加载与环境状态注入、可选 LangSmith 追踪与评测门控。
 
 | 测试文件 | 被测模块 | 用例数 | 覆盖要点 |
 | --- | --- | ---: | --- |
@@ -60,9 +60,9 @@ uv run pytest tests/ --cov --cov-report=term-missing
 | `test_facade_engine.py` | `backend/core/facade.py` | 5 | graph-only 构造、图生成参数、`.env` 读取、未初始化 agent 保护 |
 | `test_graph_state.py` | `backend/agent/graph/state.py` | 3 | `AgentState` 字段与 `add_messages` 归并 |
 | `test_graph_perception.py` | `backend/agent/graph/perception.py` | 10 | FakeJev 路由、0.7 阈值边界、关键词兜底、时间前缀剥离 |
-| `test_graph_emotion.py` | `backend/agent/graph/emotion.py` | 26 | 情绪标签解析、跨 token 过滤、中文占位 / 全角标点 / 反引号包装剥离、非法标签回退、`_build_result` 干净 reply |
+| `test_graph_emotion.py` | `backend/agent/graph/emotion.py` | 34 | 情绪标签解析、跨 token 过滤、规范 / 裸标签 / 全角标点 / 反引号包装剥离、非法标签回退、`_build_result` 干净 reply |
 | `test_graph_tooling.py` | `backend/agent/graph/tooling.py` | 23 | 工具装配、时间工具剔除、MCP 配置读取（含 BOM）/逐服务加载/单服务失败与超时隔离/超时覆盖、异步工具同步包装 |
-| `test_graph_flow.py` | `backend/agent/graph/` | 22 | 主图 chat/game 分支、工具循环、流式 token、多轮与 JSON 镜像、时间注入与时间戳清除、工具中间消息剥离、任务级作用域 |
+| `test_graph_flow.py` | `backend/agent/graph/` | 24 | 主图 chat/game 分支、工具循环、流式 token、多轮与 JSON 镜像、时间注入与时间戳清除、工具中间消息剥离、旧历史情绪标签清洗、任务级作用域 |
 | `test_memory_store.py` | `backend/agent/memory/store.py`、`profile.py` | 18 | `FactStore` 读写/持久化/去重/覆盖与版本、namespace 隔离、文件损坏降级、画像加载与稳定渲染、runner 回合提炼与改口覆盖 |
 | `test_memory_facts.py` | `backend/agent/memory/facts.py` | 12 | 规则提取（称呼/偏好/日期/技术栈）、疑问句与误报边界、工具结果事实与噪声过滤、去重与置信度阈值 |
 | `test_context_assembly.py` | `backend/agent/context/` | 15 | Token 估算、工具标签与截断、按优先级裁剪（工具→旧对话→关系细节）、人格永不裁剪、三段装配与向后兼容、前置段跨轮稳定 |
@@ -117,7 +117,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 ## 测试结果
 
 ```
-455 passed
+465 passed
 ```
 
 环境：Windows + Python 3.13 + uv 管理依赖。
@@ -127,9 +127,9 @@ uv run pytest tests/ --cov --cov-report=term-missing
 platform win32 -- Python 3.13.x, pytest-9.x, pluggy-1.x
 rootdir: .../desktopAI_Hadali
 configfile: pyproject.toml: [tool.pytest.ini_options]
-collected 455 items
+collected 465 items
 
-======================= 455 passed =======================
+======================= 465 passed =======================
 ```
 
 

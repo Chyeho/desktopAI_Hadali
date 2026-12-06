@@ -303,6 +303,37 @@ class TestHistoryMirror:
         assert [type(m).__name__ for m in saved] == ["HumanMessage", "AIMessage"]
         assert saved[-1].content == "今天晴"
 
+    def test_restore_strips_emotion_tag_from_old_history(self, tmp_path):
+        """旧历史里的 [happy] / [emotion:happy] 前缀不能再次注入模型"""
+        history_file = str(tmp_path / "history.json")
+        store = HistoryStore(file_path=history_file)
+        store.messages = [
+            HumanMessage(content="[2026-11-21 10:00] 打游戏"),
+            AIMessage(content="[happy]哦哦，打游戏挺好 [2026-11-21 10:00]"),
+            AIMessage(content="[emotion:relaxed]\n那就好～ [2026-11-21 10:01]"),
+        ]
+        store.save()
+
+        llm = _FakeLLM("玩什么呀？")
+        agent = CompanionGraphAgent(llm, history_file=history_file)
+        agent.chat("都行")
+
+        sent = [str(m.content) for m in llm.calls[0]]
+        assert not any(content.startswith("[happy]") for content in sent)
+        assert not any(content.startswith("[emotion:") for content in sent)
+
+    def test_mirror_strips_emotion_tag(self, tmp_path):
+        """镜像写入前剥离开头情绪标签，避免旧格式在历史中循环"""
+        history_file = str(tmp_path / "history.json")
+        agent = CompanionGraphAgent(_FakeLLM("好的。"), history_file=history_file)
+        agent._mirror_history([
+            HumanMessage(content="打游戏"),
+            AIMessage(content="[happy]哦哦，打游戏挺好"),
+        ])
+
+        saved = HistoryStore(file_path=history_file).messages
+        assert saved[-1].content == "哦哦，打游戏挺好"
+
 
 class TestTaskScope:
     """工具轮次的任务级临时作用域（task_brief / task_scope）"""
