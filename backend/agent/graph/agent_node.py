@@ -107,6 +107,8 @@ def finalize_reply(message: AIMessage, time_format: str = DEFAULT_TIME_FORMAT) -
     '''解析情绪标签、清理时间标记并追加时间后缀，返回最终回复消息'''
     content = message.content if isinstance(message.content, str) else str(message.content)
     emotion, clean_reply = parse_emotion_tag(content)
+    first_line = content.strip().splitlines()[0] if content.strip() else ""
+    logger.info(f"[graph.agent]情绪解析：{emotion}｜原文首行：{first_line[:40]!r}")
     return AIMessage(
         content=with_reply_time(strip_time_markers(clean_reply), fmt=time_format),
         additional_kwargs={**dict(message.additional_kwargs), "emotion": emotion},

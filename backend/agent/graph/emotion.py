@@ -10,23 +10,23 @@
 '''
 import re
 
-from backend.agent.expression_driver import VALID_EMOTIONS, validate_emotion
+from backend.agent.expression_driver import VALID_EMOTIONS
 
 # 标签前允许的包装符：空白、反引号、引号、Markdown 强调符等（模型常把示例格式一起抄回来）
 _LEAD_WRAP = r"[\s`'\"“”‘’*_~•·\-]*"
 # 标签后只吞掉空白、反引号和 Markdown 符号；引号可能是正文本身的开头（如“你好呀”），不能误吞
 _TRAIL_WRAP = r"[\s`*_~•·\-]*"
 # 规范情绪标签：[emotion:happy] / [emotion=happy] / ［emotion：happy］ / `[emotion:happy]`
-# 标签值允许任意非闭合符（含中文占位“标签”），非法值由 validate_emotion 回退 neutral；
+# 标签值允许任意非闭合符（含中文占位“标签”），无法识别的值由 normalize_emotion 回退 neutral；
 # 但无论如何都要把标签从正文中剥离，避免泄漏到用户可见回复。
 EMOTION_TAG_RE = re.compile(
     rf"^{_LEAD_WRAP}[\[［【]\s*emotion\s*[:：=]\s*([^\]］】\n]{{1,24}}?)\s*[\]］】]{_TRAIL_WRAP}",
     re.IGNORECASE,
 )
 # 裸情绪标签：[happy] / ［sad］ / （shy）：模型常省略 "emotion:" 前缀。
-# 只匹配合法情绪词，避免误伤 [笑哭] 这类普通方括号文本。
+# 先抓取括号内的短文本，再用 normalize_emotion 判定；[笑哭] 这类普通文本会原样透传。
 _BARE_TAG_RE = re.compile(
-    rf"^{_LEAD_WRAP}[\[［【（]\s*({'|'.join(sorted(VALID_EMOTIONS, key=len, reverse=True))})\s*[\]］】）]{_TRAIL_WRAP}",
+    rf"^{_LEAD_WRAP}[\[［【（]\s*([^\]］】）\n]{{1,24}}?)\s*[\]］】）]{_TRAIL_WRAP}",
     re.IGNORECASE,
 )
 # 流式缓冲上限：超过仍未闭合的 '[' 视为普通文本，避免卡住输出
@@ -36,20 +36,62 @@ _WRAP_CHARS = set("`'\"“”‘’*_~•·- ")
 _OPEN_CHARS = set("[［【（")
 _CLOSE_CHARS = set("]］】）")
 
+# 情绪词同义/变体：模型可能输出中文、名词形式或带修饰，统一归一到合法标签
+_EMOTION_SYNONYMS = {
+    "happy": {"happy", "happiness", "joy", "joyful", "glad", "cheerful",
+              "开心", "高兴", "快乐", "愉快", "喜悦", "欢喜"},
+    "sad": {"sad", "sadness", "sorrow", "unhappy", "down",
+            "难过", "伤心", "悲伤", "低落", "委屈", "失落"},
+    "angry": {"angry", "anger", "mad", "annoyed", "irritated",
+              "生气", "愤怒", "恼火", "不爽"},
+    "surprised": {"surprised", "surprise", "shocked", "amazed",
+                  "惊讶", "吃惊", "震惊", "意外"},
+    "shy": {"shy", "shyness", "embarrassed", "blush",
+            "害羞", "脸红", "羞涩", "不好意思"},
+    "worried": {"worried", "worry", "anxious", "nervous", "uneasy",
+                "担心", "焦虑", "不安", "忧虑"},
+    "excited": {"excited", "excitement", "thrilled", "eager",
+                "兴奋", "激动", "期待", "雀跃"},
+    "thinking": {"thinking", "think", "pensive", "thoughtful",
+                 "思考", "思索", "沉思", "犹豫"},
+    "relaxed": {"relaxed", "relax", "calm", "peaceful",
+                "放松", "轻松", "悠闲", "安心"},
+    "neutral": {"neutral", "calm", "normal", "平静", "中性", "普通", "平淡"},
+}
+
+
+def normalize_emotion(raw: str) -> str | None:
+    '''把模型输出的情绪词归一到合法标签；无法识别时返回 None'''
+    token = (raw or "").strip().strip("`'\"“”‘’*_~•·-（）()[]【】{} ").lower()
+    token = re.sub(r"[^\w\u4e00-\u9fff]", "", token)
+    if not token:
+        return None
+    if token in VALID_EMOTIONS:
+        return token
+    for emotion, words in _EMOTION_SYNONYMS.items():
+        if token in words:
+            return emotion
+    # 变体兜底：如 excited! / very_happy / 有点开心
+    for emotion, words in _EMOTION_SYNONYMS.items():
+        if any(len(word) >= 2 and word in token for word in words):
+            return emotion
+    return None
+
 
 def _match_emotion_tag(content: str) -> tuple[re.Match | None, str]:
     '''匹配开头的情绪标签，返回 (match, emotion)
 
-    先匹配规范的 ``[emotion:xxx]``，再回退到模型简写的 ``[xxx]``；
-    规范形式即使值非法也剥离并回退 neutral，裸标签只认合法情绪词。
+    规范形式 ``[emotion:xxx]`` 即使值无法识别也会剥离并回退 neutral；
+    裸标签 ``[xxx]`` 仅在值能归一为合法情绪时才认定为标签，避免误伤正文。
     '''
     match = EMOTION_TAG_RE.match(content)
     if match:
-        raw = match.group(1).strip().strip("`'\"“”‘’*_~•·- ").lower()
-        return match, validate_emotion(raw)
+        return match, normalize_emotion(match.group(1)) or "neutral"
     match = _BARE_TAG_RE.match(content)
     if match:
-        return match, validate_emotion(match.group(1).lower())
+        emotion = normalize_emotion(match.group(1))
+        if emotion:
+            return match, emotion
     return None, "neutral"
 
 

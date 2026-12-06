@@ -86,6 +86,25 @@ class TestParseEmotionTag:
         assert emotion == "neutral"
         assert reply == "[笑哭] 哈哈"
 
+    def test_chinese_emotion_value_normalized(self):
+        """模型输出中文情绪词时也要映射到合法标签"""
+        assert parse_emotion_tag("[emotion:兴奋]\n好开心") == ("excited", "好开心")
+        assert parse_emotion_tag("[emotion:难过]\n呜呜") == ("sad", "呜呜")
+
+    def test_emotion_noun_form_normalized(self):
+        """happiness / excitement 这类名词形式也要识别"""
+        assert parse_emotion_tag("[emotion:happiness]\n嘿嘿") == ("happy", "嘿嘿")
+        assert parse_emotion_tag("[emotion:excitement]\n哇") == ("excited", "哇")
+
+    def test_emotion_value_with_modifier_normalized(self):
+        """带修饰或标点的情绪词用子串兜底"""
+        assert parse_emotion_tag("[emotion:excited!]\n哇哦") == ("excited", "哇哦")
+        assert parse_emotion_tag("[emotion:有点开心]\n嘿嘿") == ("happy", "嘿嘿")
+
+    def test_bare_chinese_emotion_tag(self):
+        """裸标签也支持中文：[开心]"""
+        assert parse_emotion_tag("[开心]今天真好") == ("happy", "今天真好")
+
 
 class TestEmotionStreamFilter:
     """EmotionStreamFilter 流式剥离"""
@@ -184,6 +203,15 @@ class TestEmotionStreamFilter:
         filter_ = EmotionStreamFilter()
         outputs = [filter_.feed("[笑哭]"), filter_.feed(" 哈哈")]
         assert "".join(outputs) == "[笑哭] 哈哈"
+
+    def test_chinese_emotion_tag_split_across_tokens(self):
+        filter_ = EmotionStreamFilter()
+        outputs = [
+            filter_.feed("[emotion:兴"),
+            filter_.feed("奋]\n"),
+            filter_.feed("好耶"),
+        ]
+        assert "".join(outputs) == "好耶"
 
 
 class TestBuildResultReply:
