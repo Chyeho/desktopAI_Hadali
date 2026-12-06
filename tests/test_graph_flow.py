@@ -301,10 +301,10 @@ class TestHistoryMirror:
 
         saved = HistoryStore(file_path=history_file).messages
         assert [type(m).__name__ for m in saved] == ["HumanMessage", "AIMessage"]
-        assert saved[-1].content == "今天晴"
+        assert saved[-1].content == "[emotion:neutral]\n今天晴"
 
-    def test_restore_strips_emotion_tag_from_old_history(self, tmp_path):
-        """旧历史里的 [happy] / [emotion:happy] 前缀不能再次注入模型"""
+    def test_restore_normalizes_emotion_tag_for_history(self, tmp_path):
+        """恢复历史时统一补成 [emotion:xxx]，让模型能从历史里学到标签格式"""
         history_file = str(tmp_path / "history.json")
         store = HistoryStore(file_path=history_file)
         store.messages = [
@@ -319,11 +319,12 @@ class TestHistoryMirror:
         agent.chat("都行")
 
         sent = [str(m.content) for m in llm.calls[0]]
+        assert any(content.startswith("[emotion:happy]") for content in sent)
+        assert any(content.startswith("[emotion:relaxed]") for content in sent)
         assert not any(content.startswith("[happy]") for content in sent)
-        assert not any(content.startswith("[emotion:") for content in sent)
 
-    def test_mirror_strips_emotion_tag(self, tmp_path):
-        """镜像写入前剥离开头情绪标签，避免旧格式在历史中循环"""
+    def test_mirror_keeps_emotion_tag_in_history(self, tmp_path):
+        """镜像写入时把 kwargs 里的情绪补回正文开头，避免无标签历史带偏模型"""
         history_file = str(tmp_path / "history.json")
         agent = CompanionGraphAgent(_FakeLLM("好的。"), history_file=history_file)
         agent._mirror_history([
@@ -332,7 +333,19 @@ class TestHistoryMirror:
         ])
 
         saved = HistoryStore(file_path=history_file).messages
-        assert saved[-1].content == "哦哦，打游戏挺好"
+        assert saved[-1].content == "[emotion:happy]\n哦哦，打游戏挺好"
+
+    def test_mirror_writes_tag_from_additional_kwargs(self, tmp_path):
+        """正文已被剥离标签时，用 additional_kwargs.emotion 补回历史格式"""
+        history_file = str(tmp_path / "history.json")
+        agent = CompanionGraphAgent(_FakeLLM("好的。"), history_file=history_file)
+        agent._mirror_history([
+            HumanMessage(content="今天升职啦"),
+            AIMessage(content="恭喜你呀！", additional_kwargs={"emotion": "excited"}),
+        ])
+
+        saved = HistoryStore(file_path=history_file).messages
+        assert saved[-1].content == "[emotion:excited]\n恭喜你呀！"
 
 
 class TestTaskScope:

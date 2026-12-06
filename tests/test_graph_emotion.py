@@ -1,9 +1,14 @@
 """单元测试：情绪标签解析与流式过滤 agent/graph/emotion.py"""
 import time
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
-from backend.agent.graph.emotion import EmotionStreamFilter, parse_emotion_tag
+from backend.agent.graph.agent_node import _with_emotion_examples, finalize_reply
+from backend.agent.graph.emotion import (
+    EmotionStreamFilter,
+    parse_emotion_tag,
+    strip_stage_directions,
+)
 from backend.agent.graph.runner import CompanionGraphAgent
 
 
@@ -212,6 +217,62 @@ class TestEmotionStreamFilter:
             filter_.feed("好耶"),
         ]
         assert "".join(outputs) == "好耶"
+
+
+class TestStripStageDirections:
+    """正文动作/神态旁白清理"""
+
+    def test_chinese_parenthetical_action_removed(self):
+        assert strip_stage_directions("抱歉啦~（脸红）") == "抱歉啦~"
+
+    def test_leading_action_removed(self):
+        text = "（突然愣住，脸颊的红晕淡了一些）……是我不够好吗"
+        assert strip_stage_directions(text) == "……是我不够好吗"
+
+    def test_ascii_parenthetical_with_chinese_removed(self):
+        assert strip_stage_directions("哼！(双手叉腰)不理你了") == "哼！不理你了"
+
+    def test_kaomoji_preserved(self):
+        text = "好开心呀 (｡･ω･｡)"
+        assert strip_stage_directions(text) == text
+
+    def test_english_parenthetical_preserved(self):
+        text = "可以用 (Python) 写哦"
+        assert strip_stage_directions(text) == text
+
+
+class TestFinalizeReply:
+    """finalize_reply 最终回复清洗"""
+
+    def test_emotion_and_stage_direction_cleaned(self):
+        message = AIMessage(content="[emotion:happy]\n好开心呀（蹦蹦跳跳）")
+        result = finalize_reply(message)
+        assert result.additional_kwargs["emotion"] == "happy"
+        # 状态里保存干净正文；旁白被删除
+        assert result.content.startswith("好开心呀")
+        assert "蹦蹦跳跳" not in result.content
+
+
+class TestWithEmotionExamples:
+    """送入模型的历史上下文要带情绪标签示例"""
+
+    def test_history_ai_without_tag_gets_prefix(self):
+        messages = [
+            HumanMessage(content="你好"),
+            AIMessage(content="你好呀", additional_kwargs={"emotion": "happy"}),
+        ]
+        result = _with_emotion_examples(messages)
+        assert result[1].content == "[emotion:happy]\n你好呀"
+
+    def test_history_ai_already_tagged_untouched(self):
+        messages = [AIMessage(content="[emotion:sad]\n呜呜")]
+        result = _with_emotion_examples(messages)
+        assert result[0].content == "[emotion:sad]\n呜呜"
+
+    def test_history_human_untouched(self):
+        messages = [HumanMessage(content="你好")]
+        result = _with_emotion_examples(messages)
+        assert result[0].content == "你好"
 
 
 class TestBuildResultReply:

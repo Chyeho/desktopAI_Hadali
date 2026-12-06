@@ -109,6 +109,29 @@ def parse_emotion_tag(content: str) -> tuple[str, str]:
     return emotion, content[match.end():]
 
 
+# 中文旁白式小括号：内部含汉字才判定为动作/神态描写（颜文字多为符号，不受影响）
+_STAGE_DIRECTION_RE = re.compile(r"[（(]([^（）()]{0,40})[）)]")
+
+
+def strip_stage_directions(text: str) -> str:
+    '''删除正文里的动作/神态旁白，如“（脸红）”“（双手叉腰，马尾一甩）”
+
+    只处理内部含汉字的小括号；纯符号/英文括号（颜文字、英文缩写）保留。
+    '''
+    if not text:
+        return text
+
+    def _replace(match: re.Match) -> str:
+        inner = match.group(1)
+        if any("\u4e00" <= ch <= "\u9fff" for ch in inner):
+            return ""
+        return match.group(0)
+
+    cleaned = _STAGE_DIRECTION_RE.sub(_replace, text)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip()
+
+
 class EmotionStreamFilter:
     '''流式情绪标签过滤器
 

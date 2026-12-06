@@ -35,7 +35,11 @@ from backend.agent.memory.vector_store import (
 )
 from backend.agent.turn import TurnResult
 from backend.core.tracing import report_span_now
-from backend.agent.graph.emotion import EmotionStreamFilter, parse_emotion_tag
+from backend.agent.graph.emotion import (
+    EmotionStreamFilter,
+    parse_emotion_tag,
+    strip_stage_directions,
+)
 from backend.agent.graph.main_graph import build_main_graph
 from backend.agent.graph.tooling import mcp_status_snapshot
 from utils.logger_handler import logger
@@ -80,8 +84,9 @@ def _clean_history(messages: list[BaseMessage]) -> list[BaseMessage]:
     "Messages with role 'tool' must be a response to a preceding message
     with 'tool_calls'"。工具调用只是中间过程，不参与长期记忆，直接剥离。
 
-    历史里可能残留旧版本未剥离的 ``[happy]`` / ``[emotion:happy]`` 前缀，
-    恢复后会被模型当成示范继续模仿，因此统一在读写镜像前剥离。
+    历史 AI 消息统一规范成 ``[emotion:xxx]\\n正文``：模型会模仿自己历史回复的
+    格式，如果镜像里全是无标签回复，它就会一直不输出标签（表现为永远 neutral）。
+    因此这里把 additional_kwargs 里的情绪补回正文开头，并删除正文里的动作旁白。
     '''
     cleaned: list[BaseMessage] = []
     for m in messages:
@@ -90,9 +95,12 @@ def _clean_history(messages: list[BaseMessage]) -> list[BaseMessage]:
         if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
             continue
         if isinstance(m, AIMessage) and isinstance(m.content, str):
-            _, body = parse_emotion_tag(m.content)
-            if body != m.content:
-                m = m.model_copy(update={"content": body})
+            parsed_emotion, body = parse_emotion_tag(m.content)
+            emotion = (dict(m.additional_kwargs or {})).get("emotion") or parsed_emotion
+            body = strip_stage_directions(body)
+            content = f"[emotion:{emotion}]\n{body}"
+            if content != m.content:
+                m = m.model_copy(update={"content": content})
         cleaned.append(m)
     return cleaned
 

@@ -23,7 +23,7 @@ from backend.agent.graph.config import (
     TOOL_RETRY_EXHAUSTED_HINT,
     TOOL_RETRY_EXHAUSTED_REPLY,
 )
-from backend.agent.graph.emotion import parse_emotion_tag
+from backend.agent.graph.emotion import parse_emotion_tag, strip_stage_directions
 from backend.agent.graph.state import AgentState
 from backend.agent.graph.tooling import get_agent_tools, select_tools_for
 from backend.core.tracing import report_span_now, trace_span
@@ -104,9 +104,15 @@ def to_ai_message(message: Any) -> AIMessage:
 
 
 def finalize_reply(message: AIMessage, time_format: str = DEFAULT_TIME_FORMAT) -> AIMessage:
-    '''解析情绪标签、清理时间标记并追加时间后缀，返回最终回复消息'''
+    '''解析情绪标签、清除正文旁白/时间标记并追加时间后缀，返回最终回复消息
+
+    状态里保存的是剥离标签后的干净正文（UI 直接可展示）；历史上下文注入时
+    由 _with_emotion_examples 再补回 ``[emotion:xxx]`` 前缀作为格式示例。
+    '''
     content = message.content if isinstance(message.content, str) else str(message.content)
     emotion, clean_reply = parse_emotion_tag(content)
+    # 兜底：模型仍可能违反提示词输出“（脸红）”这类动作旁白，直接删除
+    clean_reply = strip_stage_directions(clean_reply)
     first_line = content.strip().splitlines()[0] if content.strip() else ""
     logger.info(f"[graph.agent]情绪解析：{emotion}｜原文首行：{first_line[:40]!r}")
     return AIMessage(
@@ -114,6 +120,27 @@ def finalize_reply(message: AIMessage, time_format: str = DEFAULT_TIME_FORMAT) -
         additional_kwargs={**dict(message.additional_kwargs), "emotion": emotion},
         id=message.id,
     )
+
+
+def _with_emotion_examples(messages: list[BaseMessage]) -> list[BaseMessage]:
+    '''给上下文里的历史 AI 消息补上情绪标签前缀
+
+    模型会模仿上下文中自己历史回复的格式。图状态里保存的是剥离标签后的
+    正文，若直接注入，模型会逐渐不再输出标签（表现为永远 neutral）。
+    这里只修改送入模型的副本，不改状态与用户可见回复。
+    '''
+    result: list[BaseMessage] = []
+    for message in messages:
+        if (isinstance(message, AIMessage) and isinstance(message.content, str)
+                and message.content and not getattr(message, "tool_calls", None)):
+            emotion, body = parse_emotion_tag(message.content)
+            if body == message.content:  # 原文没有标签
+                emotion = (dict(message.additional_kwargs or {})).get("emotion") or emotion
+                message = message.model_copy(
+                    update={"content": f"[emotion:{emotion}]\n{message.content}"}
+                )
+        result.append(message)
+    return result
 
 
 class AgentNode:
@@ -139,6 +166,8 @@ class AgentNode:
         # 上下文装配：人格 + 画像前置 / 关系摘要中段 / 对话+工具后缀（系统提示词不写 state）
         profile = state.get("memory_context") or None
         context = build_context(state, system_prompt=self.system_prompt or "", profile=profile)
+        # 历史 AI 回复补回情绪标签作为格式示例，避免模型模仿无标签历史
+        context = _with_emotion_examples(context)
 
         # 错误自愈：本轮可重试错误超限后不再提供工具，只让人格化说明（T2 / D4）
         retry_errors = _retryable_error_count(raw_messages)
