@@ -1,0 +1,43 @@
+# Hadali 评测门控 workflow 模板（项目当前无 CI 平台，仅作接入参考）
+#
+# 接入方式：
+# 1. 复制到目标平台的 workflow 目录（如 GitHub Actions 的 .github/workflows/）；
+# 2. 按平台语法微调 python / uv / cache 步骤；
+# 3. 默认门控不需要任何 secret；只有显式开启 LangSmith 时才注入 LANGSMITH_API_KEY。
+name: eval-gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  eval-gate:
+    runs-on: ubuntu-latest
+    env:
+      # 默认评测无网络、无 Key；如需 LangSmith 追踪，取消注释并配置 secret
+      # LANGCHAIN_TRACING_V2: "true"
+      # LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Unit tests
+        run: uv run pytest -q
+
+      - name: Eval gate
+        run: uv run python scripts/run_eval_gate.py
+
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: evals/reports/latest.json
+          if-no-files-found: ignore

@@ -179,3 +179,74 @@ evals/
 2. 在 `evals/test_<指标>.py` 里用 `parametrize` 调 `run_case` + `assert_expect`；
 3. 需要新断言时，在 `evals/runners/graph_runner.py` 的 `assert_expect` 增加字段，并通过 `_fail` 输出期望值；
 4. 同步更新本 README 的断言清单与指标说明。
+
+## 阶段三：工程纪律（datasets / experiments / 门控 / trace 回流）
+
+阶段一完成了回归安全网，阶段二补齐质量度量与探针；阶段三把评测变成工程纪律，
+**不改变 M1~M8 编号口径**，新增类别先在本 README 登记。
+
+### 1. 可选 LangSmith（默认关闭）
+
+仅在同时设置以下环境变量时才上报；默认运行与 `pytest evals/` **零网络**：
+
+```powershell
+$env:LANGCHAIN_TRACING_V2 = "true"
+$env:LANGSMITH_API_KEY = "<your-key>"
+$env:LANGSMITH_PROJECT = "hadali"   # 可选
+```
+
+- 本地 `logs/turns.jsonl` 始终是唯一真源；LangSmith 上报失败只告警，不影响对话或评测。
+- 追踪点：`agent.llm` / `agent.tool_call` / `agent.reply` / `tools.execute` /
+  `memory.facts` / `memory.vector_index` / `context.trim` / `game.notice`。
+- 原生 LangChain tracing 在有 Key 时提供嵌套调用树；本项目追踪点作为补充。
+- 评测运行默认不上报；如需评测专用配置，请在报告中记录环境变量，避免与线上 trace 混淆。
+
+### 2. datasets / experiments
+
+```powershell
+# 导出稳定回归集（37 条确定性用例；写入 evals/reports/dataset_v1.jsonl，已 gitignore）
+uv run python scripts/eval_dataset.py
+
+# 可选上传 LangSmith（需要 Key；默认不联网）
+uv run python scripts/eval_dataset.py --upload --dataset-name hadali-regression-v1
+
+# 版本对比：先保存 baseline，再在改 prompt / 换模型 / 加工具后重跑
+uv run pytest evals/ -q
+copy evals\reports\latest.json evals\reports\baseline.json
+# ... 修改后重跑 ...
+uv run python scripts/eval_experiment.py --baseline evals/reports/baseline.json
+```
+
+- dataset 版本：`v1`，用例增删或语义变更时递增 `scripts/eval_dataset.py` 的 `DATASET_VERSION`。
+- experiment 对照表输出到 `evals/reports/experiment_diff.md`（已 gitignore），结论抄入开发记录。
+
+### 3. 评测门控
+
+```powershell
+uv run python scripts/run_eval_gate.py            # 跑 evals/ 并判定
+uv run python scripts/run_eval_gate.py --skip-tests
+```
+
+- 硬条件：确定性用例全绿；软条件：`live` / `judge` 失败只告警。
+- `retry_count` 超阈值（默认 0）会告警并列出用例，不靠调低 temperature 或删用例「变绿」。
+- workflow 模板与接入说明：`docs/ci/`。
+
+### 4. trace 采样回流闭环
+
+1. 从 LangSmith 或本地 `logs/turns.jsonl` 挑选失败 / 低分 trace；
+2. 人工确认问题是否可复现、是否属于行为缺陷（而非环境噪声）；
+3. 转成 `evals/cases/<指标>_cases.py` 新用例（固定脚本、无网络），并在 `evals/test_*.py` 注册；
+4. 更新本 README 指标说明与用例表，回归集版本递增；
+5. 跑 `uv run pytest evals/ -q` 与门控，确认新用例先复现失败、修复后转绿。
+
+### 5. 线上指标口径（先定义，不接真实线上）
+
+| 指标 | 口径 | 采集点 |
+| --- | --- | --- |
+| 主动搭话打扰率 | 用户未回应 / 关闭主动关心的次数 ÷ 主动搭话次数 | 主动关心触发（可选，未实现） |
+| 会话中断率 | 用户 Esc 打断或断开 SSE 的轮次 ÷ 总会话轮次 | `logs/turns.jsonl` + 客户端打断事件 |
+| 工具失败可见率 | 结构化工具错误轮次 ÷ 含工具调用轮次 | `TurnTracer` `tool_calls` |
+| 记忆回查命中率 | 召回非空轮次 ÷ 触发回查轮次 | `memory.vector_index` / L0 检索日志 |
+
+> 主动关心触发（§6.7）本轮未实现，已作为遗留项记录；实现时需同步前后端契约与手工验收。
+
