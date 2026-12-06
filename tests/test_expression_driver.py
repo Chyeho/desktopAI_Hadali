@@ -5,7 +5,7 @@
 from unittest.mock import MagicMock
 
 from backend.agent.expression_driver import VALID_EMOTIONS
-from client.emotion_map import EMOTION_MOTION_MAP, drive_expression
+from client.emotion_map import EMOTION_MOTION_MAP, MOTION_POSE_MAP, drive_expression
 
 
 class TestValidEmotions:
@@ -48,10 +48,20 @@ class TestEmotionMotionMap:
         for emotion in EMOTION_MOTION_MAP:
             assert emotion in VALID_EMOTIONS
 
-    def test_unmapped_emotions_have_no_motion(self):
-        """happy/neutral/worried/excited 无对应动作"""
-        for emotion in ("happy", "neutral", "worried", "excited"):
-            assert emotion not in EMOTION_MOTION_MAP
+    def test_only_neutral_has_no_motion(self):
+        """除 neutral 外，所有情绪都应有可播放的动作"""
+        assert "neutral" not in EMOTION_MOTION_MAP
+        for emotion in ("happy", "worried", "excited"):
+            assert emotion in EMOTION_MOTION_MAP
+
+    def test_pose_covers_all_motion_groups(self):
+        """每个动作组都要有面部参数覆盖，保证表情可辨识"""
+        assert set(MOTION_POSE_MAP) == set(EMOTION_MOTION_MAP.values())
+        for pose in MOTION_POSE_MAP.values():
+            assert pose
+            for pid, value in pose.items():
+                assert pid.startswith("Param")
+                assert isinstance(value, (int, float))
 
 
 class TestDriveExpression:
@@ -75,12 +85,6 @@ class TestDriveExpression:
         drive_expression("shy", live2d_widget=widget)
         widget.request_play_motion.emit.assert_called_once_with("FlickDown")
 
-    def test_unmapped_valid_emotion_no_emit(self):
-        """合法但无对应动作的情感不应 emit（保持常态）"""
-        widget = MagicMock()
-        drive_expression("happy", live2d_widget=widget)
-        widget.request_play_motion.emit.assert_not_called()
-
     def test_neutral_no_emit(self):
         widget = MagicMock()
         drive_expression("neutral", live2d_widget=widget)
@@ -90,8 +94,11 @@ class TestDriveExpression:
         cases = {
             "thinking": "Idle",
             "relaxed": "Flick",
+            "happy": "Flick",
             "shy": "FlickDown",
+            "worried": "FlickDown",
             "surprised": "Tap",
+            "excited": "Tap",
             "angry": "Tap@Body",
             "sad": "Flick@Body",
         }

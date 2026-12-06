@@ -23,6 +23,7 @@
 | GET | `/v1/health` | 探活、取版本与模型名 | `application/json` |
 | POST | `/v1/chat` | **一轮对话**（核心接口） | `text/event-stream`（SSE） |
 | POST | `/v1/interrupt` | 打断当前轮（尽力而为） | `application/json` |
+| POST | `/v1/approval` | 敏感工具审批结果（独立通道，非取消流） | `application/json` |
 
 **所有端点（含 `/v1/health`）**都经过同一个 token 依赖校验；服务端设置了 `HADALI_TOKEN` 时，缺少或不匹配都返回 HTTP 401。
 
@@ -104,6 +105,48 @@
 
 > 客户端实现：先起一个后台线程 POST 本接口，再本地 `response.close()`。两者互不阻塞，服务端不可达也不影响打断。
 
+### 3.1 配套通道：`POST /v1/approval`
+
+敏感工具审批结果的回传通道，**独立于 `/v1/chat` 的事件流**（审批不能走取消流，否则挂起状态丢失）。
+服务端在敏感工具前通过 `langgraph.types.interrupt()` 挂起本轮，客户端收到 `approval.request` 事件后调用本接口恢复。
+
+**请求体**
+
+```json
+{
+  "session_id": "default",
+  "approved": true,
+  "modified_args": { "path": "notes/meeting.md" }
+}
+```
+
+| 字段 | 类型 | 必填 | 默认 | 约束与语义 |
+| --- | --- | --- | --- | --- |
+| `session_id` | string | 否 | `"default"` | 同 `/v1/chat`，正则 `^[A-Za-z0-9_-]{1,64}$` |
+| `approved` | bool | 是 | — | `true` 按原参数执行；`false` 拒绝，本轮工具不执行 |
+| `modified_args` | object \| null | 否 | `null` | 改参执行；仅 `approved=true` 时生效，会与原参数浅合并 |
+
+**响应 200**
+
+```json
+{
+  "ok": true,
+  "approved": true,
+  "emotion": "happy",
+  "reply": "已经帮你点好了。",
+  "mode": "emotion",
+  "steps": 1,
+  "tool_calls": [],
+  "latency_ms": 1832.5
+}
+```
+
+- 成功时返回恢复后这一轮的完整结果（字段同 `turn.end`），客户端据此展示文字、触发动作与语音。
+- 没有待审批断点、或引擎不支持恢复时返回 HTTP 400：`{"ok": false, "message": "当前会话没有待审批的工具调用"}`。
+
+> 挂起发生在 `/v1/chat` 的事件流内：服务端发出 `approval.request` 后即结束该流（不发送 `turn.end`），客户端弹窗确认后再调用本接口恢复。
+> 本期该端点只做请求校验与确认（合同占位），后续接入真实恢复时不改变请求/响应结构。
+
 ---
 
 ## 4. `POST /v1/chat`（核心）
@@ -122,7 +165,8 @@
 ```json
 {
   "session_id": "default",
-  "text": "今天北京天气怎么样？"
+  "text": "今天北京天气怎么样？",
+  "tts_status": "ready"
 }
 ```
 
@@ -130,6 +174,7 @@
 | --- | --- | --- | --- | --- |
 | `session_id` | string | 否 | `"default"` | 正则 `^[A-Za-z0-9_-]{1,64}$`（防路径穿越）；决定对话历史文件与串行锁 |
 | `text` | string | 是 | — | 最短 1；用户输入原文 |
+| `tts_status` | string | 否 | `"ready"` | 客户端语音状态：`connecting` / `ready` / `down`；`down` 时服务端在提示词中注入「语音不可用，不要引导用户听说」约束 |
 
 **响应头**
 
@@ -154,6 +199,8 @@ data: <单行 JSON>
 
 即 `event: {name}\ndata: {json}\n\n`。客户端收到后按 `event` 名查 `EVENT_MODEL_MAP` 反序列化；**未知事件名与非法 JSON 必须丢弃并继续消费**（只记日志，不中断整轮）。
 
+**心跳注释帧**：模型长时间思考（或工具执行）超过 10s 无业务事件时，服务端会插入 SSE 注释帧 `: ping\n\n` 保活，避免客户端 60s 读超时误判断连。注释帧**不带 `event`/`data` 行、不占 `seq`**，按 SSE 规范应被客户端解析层忽略（`httpx_sse` 已自动忽略）。
+
 ### 4.3 公共字段（所有事件都带）
 
 | 字段 | 类型 | 约束 | 说明 |
@@ -168,13 +215,14 @@ data: <单行 JSON>
 | --- | --- | --- | --- |
 | `turn.start` | `mode: string`（固定 `"emotion"`，保留字段兼容） | 流开始第一帧 | 进入思考态；重置本轮错误标记 |
 | `state` | `value: "thinking" \| "speaking" \| "idle"` | 状态变化 | 见 §4.7 状态机 |
-| `text.delta` | `text: string` | 模型回复完成，**整段一次性**下发 | 打字机显示（本期不是真流式分片） |
-| `text.done` | `text: string` | 紧跟 `text.delta` | 收尾（当前无额外动作，为未来真流式预留） |
+| `text.delta` | `text: string` | 模型回复增量（主图流式逐 token 下发；legacy 引擎一次性下发整段） | 增量追加显示；同时送入 TTS 分段缓冲 |
+| `text.done` | `text: string` | 所有增量下发完毕后 | 收尾：校验显示文本完整、触发 TTS flush |
 | `emotion` | `name: string`、`intensity?: number\|null` | 回复解析出情感标签后 | 触发 Live2D 动作；`intensity` 本期不发送 |
 | `tool.call` | `name: string`、`args: object` | agent 结束后**补发**（非实时） | 可展示/记录；不要据此推断进度 |
 | `tool.result` | `name: string`、`ok: boolean`、`duration_ms: number` | 与 `tool.call` 成对出现 | 同上 |
 | `turn.end` | `reply: string`、`emotion: string`、`latency_ms: number`、`first_event_ms: number` | 成功路径最后一帧业务事件 | 播报语音、记录指标 |
 | `error` | `code: string`、`message: string`、`retryable: boolean` | 任意异常 | 显示错误；**本轮不播报** |
+| `approval.request` | `thread_id: string`、`tool: string`、`args: object`、`reason: string` | 敏感工具执行前挂起时；**该事件之后本轮流结束**（无 `turn.end`） | 弹审批框；结果通过 `POST /v1/approval` 回传。当前 `windows-mcp_` 前缀整组纳入（电脑操作） |
 | `audio.start` / `audio.delta` / `audio.end` | 见 §6 | **本期不发送**（模型已定义） | 收到可忽略 |
 
 详细模型：
@@ -189,6 +237,7 @@ class ToolCallEvent(BaseEvent):    name: str; args: dict
 class ToolResultEvent(BaseEvent):  name: str; ok: bool; duration_ms: float
 class TurnEndEvent(BaseEvent):     reply: str; emotion: str; latency_ms: float; first_event_ms: float = 0.0
 class ErrorEvent(BaseEvent):       code: str; message: str; retryable: bool
+class ApprovalRequestEvent(BaseEvent): thread_id: str = ""; tool: str; args: dict = {}; reason: str = ""
 ```
 
 ### 4.5 成功路径时序
@@ -198,14 +247,31 @@ seq 1  turn.start   {mode: "emotion"}
 seq 2  state        {value: "thinking"}
        ── 服务端在工作线程执行 agent（同步阻塞）：思考 → 按需工具调用 → 解析 JSON ──
 seq 3  state        {value: "speaking"}
-seq 4  text.delta   {text: "<整段回复>"}
-seq 5  text.done    {text: "<整段回复>"}
+seq 4  text.delta   {text: "<增量>"}   ← 可多帧，seq 连续递增
+seq 5  text.done    {text: "<完整回复>"}
 seq 6  emotion      {name: "happy"}
 seq 7  tool.call    {name: "get_weather", args: {"city": "北京"}}     ← 有工具时才出现，可多组
 seq 8  tool.result  {name: "get_weather", ok: true, duration_ms: 812.4}
 seq 9  turn.end     {reply: "...", emotion: "happy", latency_ms: 1743.1, first_event_ms: 3.3}
 seq 10 state        {value: "idle"}
 ```
+
+### 4.6 敏感工具审批时序
+
+```text
+POST /v1/chat
+seq 1  turn.start        {mode: "emotion"}
+seq 2  state             {value: "thinking"}
+seq 3  state             {value: "speaking"}
+seq 4  approval.request  {thread_id: "default", tool: "windows-mcp_Click-Tool",
+                          args: {"x": 10, "y": 20}, reason: "该工具属于敏感操作…"}
+seq 5  state             {value: "idle"}        ← 本轮事件流结束，无 turn.end
+
+POST /v1/approval  {session_id: "default", approved: true}
+→ 200 {ok: true, approved: true, emotion: "happy", reply: "已经帮你点好了。", …}
+```
+
+拒绝（`approved: false`）同样会返回一条人格化说明（如「好，那我先不动它。」），本轮工具不会执行。
 
 **完整报文样例**（节选，`data` 为单行 JSON，此处为便于阅读做了换行）：
 
@@ -308,6 +374,8 @@ data: {"seq":4,"turn_id":"8f1c...","ts":1762900000003,"value":"idle"}
 | HTTP 5xx / 4xx | 不重试，按 §5.1 提示 |
 | 用户主动打断 | 关闭响应流，静默结束，不提示 |
 
+> 服务端在长时间无业务事件时每 10s 下发 `: ping` 注释帧（见 §4.2），因此 60s 读超时只会在服务端进程真的无响应（如被系统挂起）时触发，不再因模型思考偏慢而误判断连。
+
 ---
 
 ## 6. 保留事件：`audio.*`（本期不发送）
@@ -392,3 +460,6 @@ HADALI_SERVER_READY {"port": 1864}
 | --- | --- | --- |
 | 2026-11-19 | v1 | 首版：整理 HTTP + SSE 接口、事件模型、错误码、并发与演进规则 |
 | 2026-11-23 | v1（兼容修订） | 移除多模式：删除 `/v1/modes`、`/v1/mode` 与 `ChatRequest.mode`；`turn.start.mode` 保留字段并固定为 `"emotion"`；后端路径由 `server/` 迁至 `backend/` |
+| 2026-11-29 | v1（兼容新增） | 新增 `POST /v1/approval`（敏感工具审批回传）、`ChatRequest.tts_status`（客户端语音状态上报）、`approval.request` 事件模型；`/v1/chat` 行为补充 MCP 懒加载等待提示（工具错误正文 `tool_loading`，可重试） |
+| 2026-12-01 | v1（兼容新增） | 长等待每 10s 下发 SSE 注释心跳 `: ping`（不占 `seq`）；`text.delta` 明确为增量语义（主图逐 token 下发），`text.done` 携带完整回复 |
+| 2026-12-01 | v1（兼容新增） | `approval.request` 正式启用：敏感工具挂起后事件流结束；`POST /v1/approval` 真实恢复并返回完整结果（400 = 无待审批断点） |

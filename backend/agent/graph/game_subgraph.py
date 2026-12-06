@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 
 from backend.agent.graph.agent_node import finalize_reply, invoke_llm, to_ai_message
 from backend.agent.graph.state import AgentState
+from backend.core.tracing import report_span_now
 from utils.time_utils import DEFAULT_TIME_FORMAT
 
 # 游戏占位节点的系统提示词：不承诺实现，只做陪伴式说明
@@ -28,6 +29,8 @@ class GameNoticeNode:
         self.time_format = time_format
 
     def __call__(self, state: AgentState) -> dict:
+        # 可选 LangSmith 追踪点：游戏占位子图流转（占位也保留 span，便于后续替换）
+        report_span_now("game.notice", route="game")
         messages: list[BaseMessage] = [
             SystemMessage(content=GAME_NOTICE_PROMPT),
             *list(state.get("messages") or []),

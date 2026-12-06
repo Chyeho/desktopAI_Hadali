@@ -10,6 +10,19 @@ from evals.reporting import record_report, write_report
 def isolate_mcp(monkeypatch, tmp_path):
     '''确定性评测不加载真实 MCP 配置，避免网络与外部进程'''
     monkeypatch.setenv("MCP_CONFIG_PATH", str(tmp_path / "missing_mcp.json"))
+    monkeypatch.setenv("MCP_CATALOG_PATH", str(tmp_path / "missing_catalog.json"))
+    yield
+
+
+@pytest.fixture(autouse=True)
+def isolate_vector_recall(monkeypatch, tmp_path):
+    '''默认关闭自动 L0 回查，保证既有确定性用例（M6 / M8）行为与基线一致
+
+    L0 用例通过 ``run_recall_case`` 注入固定召回结果，不依赖真实索引；
+    需要验证真实索引的用例可显式构造 ``VectorStore(tmp_path)``。
+    '''
+    monkeypatch.setenv("VECTOR_RECALL_ENABLED", "0")
+    monkeypatch.setenv("VECTOR_INDEX_PATH", str(tmp_path / "vector_index"))
     yield
 
 

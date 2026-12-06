@@ -19,7 +19,7 @@ from langchain_core.messages import (
 )
 
 from backend.agent.history import HistoryStore
-from backend.agent.memory import FactStore
+from backend.agent.memory import FactStore, VectorHit
 from backend.agent.expression_driver import VALID_EMOTIONS
 from backend.agent.graph.emotion import parse_emotion_tag
 from backend.agent.graph.main_graph import build_main_graph
@@ -162,6 +162,8 @@ def run_case(case: dict) -> dict:
         "messages": messages,
         "tool_messages": tool_messages,
         "tool_names": [getattr(tool, "name", "") for tool in tools],
+        # 模型实际绑定的工具（含 select_tools_for 按需追加的办公组）
+        "bound_tools_actual": list(getattr(llm, "bound_tool_names", [])),
         "deltas": deltas,
         # 最后一次送入模型的完整上下文（含人格/画像/工具标签），供上下文断言
         "last_prompt": "\n".join(_content(m) for m in llm.calls[-1]) if llm.calls else "",
@@ -271,6 +273,63 @@ def run_fact_case(case: dict, history_file: str) -> dict:
     }
 
 
+class _FixedVectorStore:
+    '''固定召回结果的向量库替身：不依赖真实 embedding / LanceDB
+
+    用例通过 ``recall_hits`` 声明命中片段，只验证「召回 → 标签 → 注入上下文」
+    这一链路；真实检索行为由 ``tests/test_vector_store.py`` 覆盖。
+    '''
+
+    def __init__(self, hits: list[dict]):
+        self.hits = [
+            VectorHit(
+                session_id=item.get("session_id", ""),
+                turn_index=int(item.get("turn_index") or 0),
+                role=item.get("role", "human"),
+                text=item.get("text", ""),
+                score=float(item.get("score") or 0.0),
+            )
+            for item in hits
+        ]
+
+    def search(self, query: str, top_k: int = 4, threshold: float = 0.0,
+               session_id: str | None = None) -> list[VectorHit]:
+        return list(self.hits)
+
+
+def run_recall_case(case: dict) -> dict:
+    '''执行一条 L0 深度回查用例：注入固定召回结果，断言上下文注入
+
+    用例字段：
+        recall_hits : 固定召回结果列表（session_id / turn_index / role / text / score）
+    返回结果额外带 ``last_prompt`` 与 ``recall_lines``，供标签 / 截断断言。
+    '''
+    tools = _resolve_tools(case)
+    steps = case.get("scripted_steps") or [case.get("scripted_reply", "")]
+    llm = ScriptedLLM(steps)
+    store = _FixedVectorStore(case.get("recall_hits") or [])
+    agent = CompanionGraphAgent(graph=_build_graph(llm, tools), vector_store=store)
+    done = agent.chat(case["input"], session_id=case.get("session_id") or f"eval-recall-{uuid.uuid4().hex}")
+
+    injected = list(llm.calls[0]) if llm.calls else []
+    prompt = "\n".join(_content(m) for m in injected)
+    return {
+        "case_id": case["id"],
+        "category": case.get("category", "unknown"),
+        "input": case["input"],
+        "reply": done.get("reply", ""),
+        "emotion": done.get("emotion", ""),
+        "route": None,
+        "messages": injected,
+        "tool_messages": [m for m in injected if isinstance(m, ToolMessage)],
+        "tool_names": [getattr(tool, "name", "") for tool in tools],
+        "deltas": [],
+        "last_prompt": prompt,
+        "recall_lines": [line for line in prompt.split("\n") if "[Scope: history]" in line],
+        "elapsed_ms": 0.0,
+    }
+
+
 def _fail(field: str, expected: Any, actual: Any, result: dict) -> None:
     '''统一失败信息：保留断言字段、期望值与实际值，便于从报告定位'''
     context = (
@@ -314,6 +373,17 @@ def assert_expect(result: dict, expect: dict) -> None:
         if len(executed_tools) != expected_count:
             _fail("tool_message_count", expected_count, executed_tools, result)
 
+    if expect.get("tool_calls_le") is not None:
+        if len(executed_tools) > expect["tool_calls_le"]:
+            _fail("tool_calls_le", f"工具执行次数 ≤ {expect['tool_calls_le']}",
+                  executed_tools, result)
+
+    if expect.get("no_tool_after_limit"):
+        from backend.agent.graph.config import MAX_TOOL_RETRIES
+        limit = MAX_TOOL_RETRIES + 1
+        if len(executed_tools) > limit:
+            _fail("no_tool_after_limit", f"工具执行次数 ≤ {limit}", executed_tools, result)
+
     if expect.get("tool_content_contains"):
         contents = [_content(message) for message in result["tool_messages"]]
         if not any(expect["tool_content_contains"] in text for text in contents):
@@ -345,6 +415,17 @@ def assert_expect(result: dict, expect: dict) -> None:
         expected = sorted(expect["bound_tools_exact"])
         if sorted(result["tool_names"]) != expected:
             _fail("bound_tools_exact", expected, sorted(result["tool_names"]), result)
+
+    actual_bound = result.get("bound_tools_actual") or []
+    if expect.get("bound_actual_contain"):
+        for name in expect["bound_actual_contain"]:
+            if name not in actual_bound:
+                _fail("bound_actual_contain", name, sorted(actual_bound), result)
+
+    if expect.get("bound_actual_exact") is not None:
+        expected = sorted(expect["bound_actual_exact"])
+        if sorted(actual_bound) != expected:
+            _fail("bound_actual_exact", expected, sorted(actual_bound), result)
 
     if expect.get("no_tool_messages"):
         if result["tool_messages"]:
@@ -445,6 +526,14 @@ def assert_expect(result: dict, expect: dict) -> None:
         for name in expect["tool_label_in_prompt"]:
             if f"[Tool: {name}]" not in last_prompt:
                 _fail("tool_label_in_prompt", f"[Tool: {name}]", last_prompt, result)
+
+    # ---- L0 召回注入断言（[Scope: history] 标签出现 / 不出现）----
+    if expect.get("recall_in_prompt") is not None:
+        count = last_prompt.count("[Scope: history]")
+        if expect["recall_in_prompt"] and count < 1:
+            _fail("recall_in_prompt", "上下文含 [Scope: history]", last_prompt, result)
+        if expect["recall_in_prompt"] is False and count > 0:
+            _fail("recall_in_prompt", "上下文不含 [Scope: history]", last_prompt, result)
 
 
 def run_with_retry(case: dict, runner=None) -> tuple[dict, int]:

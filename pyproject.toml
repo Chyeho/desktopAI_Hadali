@@ -10,7 +10,6 @@ dependencies = [
     "pyside6",
     "pyopengl",
     "numpy",
-    "edge-tts>=7.3.1",
     "sounddevice>=0.5.6",
     "dashscope>=1.27.1",
     "soundfile>=0.14.0",
@@ -26,6 +25,7 @@ dependencies = [
     "langgraph-jev-router==0.2.0",
     "langchain-mcp-adapters>=0.3.2",
     "mcp>=1.30.0",
+    "lancedb>=0.42.1",
 ]
 
 [dependency-groups]

@@ -37,6 +37,8 @@ chat_history/
 
 # MCP 真实配置（可能含密钥/内网地址），仅提交 example
 config/mcp_servers.json
+# MCP 工具目录缓存（运行时生成，按环境不同，不入库）
+config/mcp_catalog.json
 
 # 本地模型缓存（huggingface 等）
 .cache/
@@ -58,7 +60,8 @@ agent评测体系说明文档.md
 hadali新架构设计.txt
 项目现状概览.md
 mcp和tts加载方案.txt
-
+token与tts输出方案.txt
+LanceDB使用建议.txt
 
 # 评测运行产物
 evals/reports/

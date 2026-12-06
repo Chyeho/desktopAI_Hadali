@@ -83,9 +83,11 @@ class TestSelectToolsFor:
         assert len(select_tools_for("今天有点累")) == 2
 
     def test_office_keyword_appends_office_group(self):
-        """本阶段 office 组为空，命中关键词也不改变工具数量"""
-        assert OFFICE_TOOLS == []
-        assert len(select_tools_for("帮我整理一份周报表格")) == 2
+        """命中办公关键词时追加 office 只读工具组（T3 按需加载生效）"""
+        assert [t.name for t in OFFICE_TOOLS] == ["list_notes", "read_note"]
+        selected = select_tools_for("帮我整理一份周报表格")
+        assert len(selected) == 2 + len(OFFICE_TOOLS)
+        assert {"list_notes", "read_note"}.issubset({t.name for t in selected})
 
     def test_accepts_custom_tools(self):
         assert [t.name for t in select_tools_for("你好", [_fake_office])] == ["_fake_office"]
@@ -133,31 +135,23 @@ class TestMcpTools:
         path = _write_config(tmp_path, {"mcpServers": {}})
         assert load_mcp_tools(path) == []
 
-    def test_merges_mcp_tools_into_agent_tools(self, monkeypatch, tmp_path):
-        path = _write_config(tmp_path, {
-            "mcpServers": {"calc": {"transport": "stdio", "command": "python"}}
+    def test_merges_ready_mcp_tools_into_agent_tools(self, monkeypatch):
+        """T4-B：MCP 工具就绪后由进程内状态并入 agent_tools（启动不再同步加载）"""
+        monkeypatch.setattr(tooling, "_agent_tools", None)
+        monkeypatch.setattr(tooling, "_mcp_states", {
+            "calc": {"status": "ready", "tools": [_fake_mcp], "error": ""},
         })
-        monkeypatch.setenv(tooling.MCP_CONFIG_ENV, path)
-        monkeypatch.setattr(tooling, "MultiServerMCPClient", _FakeMCPClient)
-        _FakeMCPClient.instances.clear()
 
         names = [t.name for t in get_agent_tools()]
 
         assert names == [*BASE_TOOL_NAMES, "mcp_calc"]
-        assert _FakeMCPClient.instances[-1].kwargs["tool_name_prefix"] is True
 
-    def test_mcp_time_tool_sanitized(self, monkeypatch, tmp_path):
-        path = _write_config(tmp_path, {"mcpServers": {"t": {"transport": "stdio"}}})
-
-        class _TimeClient:
-            def __init__(self, connections, **kwargs):
-                pass
-
-            async def get_tools(self, server_name=None):
-                return [_fake_time]
-
-        monkeypatch.setenv(tooling.MCP_CONFIG_ENV, path)
-        monkeypatch.setattr(tooling, "MultiServerMCPClient", _TimeClient)
+    def test_mcp_time_tool_sanitized(self, monkeypatch):
+        """即使 MCP 工具就绪，已迁出的时间工具也会被剔除"""
+        monkeypatch.setattr(tooling, "_agent_tools", None)
+        monkeypatch.setattr(tooling, "_mcp_states", {
+            "t": {"status": "ready", "tools": [_fake_time], "error": ""},
+        })
 
         assert [t.name for t in get_agent_tools()] == list(BASE_TOOL_NAMES)
 

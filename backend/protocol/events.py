@@ -22,6 +22,7 @@ class EventName(str, Enum):
     AUDIO_START = "audio.start"
     AUDIO_DELTA = "audio.delta"
     AUDIO_END = "audio.end"
+    APPROVAL_REQUEST = "approval.request"
 
 
 class StateValue(str, Enum):
@@ -82,6 +83,14 @@ class ToolResultEvent(BaseEvent):
     duration_ms: float
 
 
+class ApprovalRequestEvent(BaseEvent):
+    '''敏感工具审批请求（与客户端 Esc 取消流的 /v1/interrupt 相互独立）'''
+    thread_id: str = ""
+    tool: str
+    args: dict = Field(default_factory=dict)
+    reason: str = ""
+
+
 class TurnEndEvent(BaseEvent):
     reply: str
     emotion: str
@@ -124,4 +133,5 @@ EVENT_MODEL_MAP: dict[str, type[BaseEvent]] = {
     EventName.AUDIO_START.value: AudioStartEvent,
     EventName.AUDIO_DELTA.value: AudioDeltaEvent,
     EventName.AUDIO_END.value: AudioEndEvent,
+    EventName.APPROVAL_REQUEST.value: ApprovalRequestEvent,
 }
