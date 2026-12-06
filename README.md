@@ -11,11 +11,12 @@
 - 工具治理：敏感工具 HITL 审批（`interrupt` + `Command(resume)`；挂起时事件流下发 `approval.request`，桌宠弹窗确认后经 `/v1/approval` 恢复；windows-mcp 电脑操作整组按服务前缀纳入）、结构化工具错误 + 有限次（≤2）自愈重试
 - 时间感知：消息自动附加时间戳，UI 展示保持干净文本
 - 对话历史持久化：MemorySaver 维持多轮上下文，JSON 镜像保证重启后仍记得之前的对话
-- 分层记忆：L3 会话热缓存 + L2 结构化事实库（`chat_history/facts.json`），偏好改口自动覆盖旧值（遗忘感知）
+- 分层记忆：L3 会话热缓存 + L2 结构化事实库（`chat_history/facts.json`），偏好改口自动覆盖旧值（遗忘感知）；L0 LanceDB 本地向量库支持深度情感回查（召回带 `[Scope: history]` 注入后缀动态段，可关闭）
 - 上下文装配器：人格 + 画像前置、关系摘要中段、最近对话/工具后缀；超预算按优先级裁剪，人格底座永不裁剪
 - 工具上下文提炼归档：工具结果加 `[Tool: name]` 标签并截断，只有价值事实写入 L2，原始日志不污染记忆
 - 语音播报：qwen3-tts 单例状态机（`connecting/ready/down`）+ 动态分段流式合成（首段短、后续 24~48 字、短句合并）+ 音频背压（文字最多领先语音约 6 秒）；单段流式中断时保留已播部分、未出声则重试一次；失败只出文字，不回落其他音色
 - 环境感知：客户端随请求上报 `tts_status`，后端结合 MCP 加载状态注入提示词，以人格化语言解释「声音 / 工具暂不可用」
+- 可观测性与评测工程：本地 `logs/turns.jsonl` 为唯一真源，可选 LangSmith 全链路追踪（默认关闭、零网络）；dataset 导出 / 版本对比脚本 + 本地评测门控（确定性硬条件、live/judge 软条件）
 - 情感动画：10 种情感标签映射到 6 组 HiYori 动作，播完平滑回到常态
 - Live2D 自然表现：眼睛/头部跟随鼠标，空闲 8~15 秒随机播放动作组，AI 表情动作始终优先
 - 半透明聊天框，支持拖拽窗口、滚轮缩放；右键菜单可最小化到托盘或退出
@@ -35,8 +36,8 @@
 - `backend/`             后端（无 GUI）
   - `backend/api/`       FastAPI 路由 / 服务容器 / token 校验（`python -m backend`）
   - `backend/agent/`     LangGraph 陪伴主图、历史与回合类型、公共工具
-    - `backend/agent/memory/`  L2 结构化事实库（`FactStore` / `FactExtractor` / 画像 API）
-    - `backend/agent/context/` 上下文装配器（`build_context` / 预算裁剪 / 工具标签）
+    - `backend/agent/memory/`  分层记忆：L2 结构化事实库（`FactStore` / `FactExtractor` / 画像 API）+ L0 LanceDB 向量库（`vector_store` / `retrieve`）
+    - `backend/agent/context/` 上下文装配器（`build_context` / 预算裁剪 / 工具标签 / L0 召回段）
   - `backend/core/`      纯逻辑门面与会话管理（`facade` / `session` / `tracing`）
   - `backend/protocol/`  前后端共用的请求与 SSE 事件模型
   - `backend/model_factory/` 模型工厂（langchain ChatOpenAI，工厂模式）
@@ -48,7 +49,7 @@
 - `evals/`               行为评测（确定性回归 + 可选 live 冒烟）
 - `bench/`               真实模型性能基准（延迟 / 工具率，需 API Key 与网络）
 - `docs/`                技术文档、前后端接口 JSON 契约、开发文档
-- `scripts/`             开发辅助脚本（`expression_tester.py` Live2D 表情调试台）
+- `scripts/`             开发与评测脚本（`expression_tester.py` 表情调试；`eval_dataset.py` / `eval_experiment.py` / `run_eval_gate.py`）
 - `Resources/`           Live2D 模型资源（HiYori 模型 + 动作）
 
 ## 运行指南
@@ -96,6 +97,11 @@ DASHSCOPE_VOICE=Cherry
 | `MCP_LOAD_TIMEOUT` | `30` | 单个 MCP 服务后台加载超时（秒） |
 | `TTS_MAX_AHEAD_SECONDS` | `6` | 文字最多领先语音的秒数；越小音字越同步、文字出现越慢 |
 | `TTS_REQUEST_TIMEOUT` | `20` | 单次 TTS 合成请求超时（秒）；超时即失败并转入 `down`，下条消息再重连 |
+| `VECTOR_INDEX_PATH` | 历史文件同目录 `vector_index` | L0 LanceDB 索引目录；默认 `chat_history/vector_index`（已 gitignore） |
+| `VECTOR_RECALL_ENABLED` | `1` | 设为 `0` 关闭 L0 自动回查（评测 / 单测默认关闭） |
+| `LANGCHAIN_TRACING_V2` | 空 | 设为 `true` 且配置 Key 时开启 LangSmith 上报；默认零网络 |
+| `LANGSMITH_API_KEY` | 空 | LangSmith Key（可选）；未配置时追踪完全降级为本地 JSONL |
+| `LANGSMITH_PROJECT` | `hadali` | LangSmith 项目名（可选） |
 
 ### 3. MCP 配置（非强制）
 
@@ -185,13 +191,15 @@ DASHSCOPE_VOICE=Cherry
    ```powershell
    uv run pytest -q                     # 单元测试（无需 API Key）
    uv run pytest evals/ -q              # 行为评测（确定性回归，无需 API Key）
+   uv run python scripts/run_eval_gate.py   # 评测门控（确定性硬条件）
    $env:RUN_LIVE_EVALS = "1"
    uv run pytest evals/live -m live -q  # 实时冒烟（需 .env 配置 API_KEY）
    ```
 
-   `tests/` 覆盖模块逻辑（392 条），`evals/` 覆盖路由/工具/时间/容错/流式/记忆/事实/上下文/打断恢复等行为回归
-   （默认 35 条确定性 + 3 条 live skip + 2 条 judge skip），
-   `bench/` 用真实模型统计延迟与工具调用率，三者分工详见 [评测说明](evals/README.md)。
+   `tests/` 覆盖模块逻辑（442 条），`evals/` 覆盖路由/工具/时间/容错/流式/记忆/事实/上下文/打断恢复/深度回查等行为回归
+   （默认 37 条确定性 + 3 条 live skip + 2 条 judge skip），
+   `bench/` 用真实模型统计延迟与工具调用率，三者分工详见 [评测说明](evals/README.md)；
+   dataset / experiment / 门控见 `scripts/` 与 `docs/ci/`。
 
 > 后端按 `session_id` 隔离历史（桌面端默认 `default`）。
 > `python main.py` 仍是原入口（现为 `client/main.py` 的 shim）。

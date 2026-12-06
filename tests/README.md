@@ -45,7 +45,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 
 ## 测试文件清单
 
-共 **32 个测试文件、417 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图、L2 记忆 / 上下文装配、HITL 审批（含审批事件与恢复接口）、工具自愈、办公工具、MCP 懒加载与环境状态注入。
+共 **36 个测试文件、442 条用例**，覆盖纯逻辑模块、后端 API、LangGraph 陪伴主图、L2 记忆 / L0 向量回查、上下文装配、HITL 审批（含审批事件与恢复接口）、工具自愈、办公工具、MCP 懒加载与环境状态注入、可选 LangSmith 追踪与评测门控。
 
 | 测试文件 | 被测模块 | 用例数 | 覆盖要点 |
 | --- | --- | ---: | --- |
@@ -81,6 +81,10 @@ uv run pytest tests/ --cov --cov-report=term-missing
 | `test_protocol.py` | `backend/protocol/` | 22 | 请求模型校验、SSE 事件字段与序列化 |
 | `test_transport.py` | `client/transport/` | 16 | SSE 解析、事件分发、错误与中断、`text.delta` 前背压 gate、审批提交与结果信号 |
 | `test_tracing.py` | `backend/core/tracing.py` | 6 | 回合指标统计与 JSONL 落盘 |
+| `test_tracing_langsmith.py` | `backend/core/tracing.py` | 6 | LangSmith 默认关闭 / Key 门控、客户端异常降级、TurnTracer 可选回调、`trace_span` / `report_span_now` |
+| `test_vector_store.py` | `backend/agent/memory/vector_store.py` | 8 | 哈希 embedding 确定性、回合写入与检索、会话过滤、阈值、LanceDB 缺失 / 索引损坏降级、时间与情绪标签清洗 |
+| `test_recall.py` | `backend/agent/memory/retrieve.py`、`context/` | 6 | `[Scope: history]` 标签、截断、空召回、上下文注入、预算优先裁剪召回且保留人格 |
+| `test_eval_gate.py` | `evals/gate.py` | 5 | 确定性硬失败阻断、live / judge 软失败告警、`retry_count` 告警、Markdown 渲染 |
 
 ## 测试策略说明
 
@@ -89,6 +93,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 - **对话历史隔离**：`test_history.py` / `test_graph_flow.py` / `evals/` 均使用 `tmp_path` 临时历史文件，不读写真实的 `chat_history/`。
 - **图引擎缓存**：`test_graph_tooling.py` 每个用例前后清空 `_agent_tools` 缓存，并把 `MCP_CONFIG_PATH` 指向 `tmp_path` 下不存在的文件，保证不读取本地真实 MCP 配置、不发起网络请求。
 - **MCP 目录隔离**：`test_mcp_lazy.py` / `evals/conftest.py` 把 `MCP_CATALOG_PATH` 指向 `tmp_path`，避免读取真实 `config/mcp_catalog.json` 影响工具列表断言。
+- **L0 向量回查隔离**：`tests/conftest.py` / `evals/conftest.py` 默认设置 `VECTOR_RECALL_ENABLED=0`、`VECTOR_INDEX_PATH=tmp_path`，避免自动召回改变既有断言或落盘真实索引；向量库测试显式构造 `VectorStore(tmp_path)`。
 - **归档代码隔离**：`archive/legacy_multi_mode/` 通过 `norecursedirs = ["archive"]` 排除，避免旧模块导入失败影响测试。
 
 ### Mock 外部依赖
@@ -112,7 +117,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 ## 测试结果
 
 ```
-417 passed
+442 passed
 ```
 
 环境：Windows + Python 3.13 + uv 管理依赖。
@@ -122,9 +127,9 @@ uv run pytest tests/ --cov --cov-report=term-missing
 platform win32 -- Python 3.13.x, pytest-9.x, pluggy-1.x
 rootdir: .../desktopAI_Hadali
 configfile: pyproject.toml: [tool.pytest.ini_options]
-collected 417 items
+collected 442 items
 
-======================= 417 passed =======================
+======================= 442 passed =======================
 ```
 
 
