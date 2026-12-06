@@ -285,14 +285,15 @@ class CompanionGraphAgent:
         last = messages[-1] if messages else None
         content = getattr(last, "content", "") if last is not None else ""
         content = content if isinstance(content, str) else str(content)
-        emotion = (getattr(last, "additional_kwargs", None) or {}).get("emotion")
-        if not emotion:
-            emotion, _ = parse_emotion_tag(content)
+        # 无论 additional_kwargs 是否已带 emotion，都重新解析并剥离开头标签，
+        # 保证 text.done 下发的 reply 是干净正文（防止标签泄漏到 UI）
+        parsed_emotion, clean_content = parse_emotion_tag(content)
+        emotion = (getattr(last, "additional_kwargs", None) or {}).get("emotion") or parsed_emotion
         metrics = _collect_turn_metrics(new_messages)
 
         return {
             "emotion": emotion,
-            "reply": strip_time_markers(content),
+            "reply": strip_time_markers(clean_content),
             "mode": self.mode_config["name"],
             "steps": metrics["steps"],
             "tool_calls": metrics["tool_calls"],

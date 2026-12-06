@@ -12,20 +12,38 @@ import re
 
 from backend.agent.expression_driver import validate_emotion
 
-# 开头情绪标签：[emotion:happy] / [emotion=happy]，允许前后空白
-EMOTION_TAG_RE = re.compile(r"^\s*\[emotion\s*[:=]\s*([A-Za-z_]+)\s*\]\s*")
+# 标签前允许的包装符：空白、反引号、引号、Markdown 强调符等（模型常把示例格式一起抄回来）
+_LEAD_WRAP = r"[\s`'\"“”‘’*_~•·\-]*"
+# 标签后只吞掉空白、反引号和 Markdown 符号；引号可能是正文本身的开头（如“你好呀”），不能误吞
+_TRAIL_WRAP = r"[\s`*_~•·\-]*"
+# 开头情绪标签：[emotion:happy] / [emotion=happy] / ［emotion：happy］ / `[emotion:happy]`
+# 标签值允许任意非闭合符（含中文占位“标签”），非法值由 validate_emotion 回退 neutral；
+# 但无论如何都要把标签从正文中剥离，避免泄漏到用户可见回复。
+EMOTION_TAG_RE = re.compile(
+    rf"^{_LEAD_WRAP}[\[［【]\s*emotion\s*[:：=]\s*([^\]］】\n]{{1,24}}?)\s*[\]］】]{_TRAIL_WRAP}",
+    re.IGNORECASE,
+)
 # 流式缓冲上限：超过仍未闭合的 '[' 视为普通文本，避免卡住输出
 MAX_TAG_BUFFER = 64
+# 流式阶段允许出现在标签前的包装符（与 _LEAD_WRAP 保持一致）
+_WRAP_CHARS = set("`'\"“”‘’*_~•·- ")
+_OPEN_CHARS = set("[［【")
+_CLOSE_CHARS = set("]］】")
 
 
 def parse_emotion_tag(content: str) -> tuple[str, str]:
-    '''解析开头情绪标签，返回 (emotion, 正文)'''
+    '''解析开头情绪标签，返回 (emotion, 正文)
+
+    即使标签值非法（如模型原样输出“标签”或全角标点），也会剥离标签，
+    只把 emotion 回退为 neutral，绝不让标签出现在用户可见正文里。
+    '''
     if not content:
         return "neutral", ""
     match = EMOTION_TAG_RE.match(content)
     if not match:
         return "neutral", content
-    return validate_emotion(match.group(1).lower()), content[match.end():]
+    raw = match.group(1).strip().strip("`'\"“”‘’*_~•·- ").lower()
+    return validate_emotion(raw), content[match.end():]
 
 
 class EmotionStreamFilter:
@@ -61,29 +79,32 @@ class EmotionStreamFilter:
             return token
 
         self._buffer += token
-        stripped = self._buffer.lstrip()
-        if not stripped:
+        # 跳过标签可能带的包装符（反引号、引号、Markdown 强调符、空白等）
+        idx = 0
+        while idx < len(self._buffer) and self._buffer[idx] in _WRAP_CHARS:
+            idx += 1
+        if idx >= len(self._buffer):
+            # 目前只有包装符，无法判断，继续缓冲
             return ""
-
-        if stripped.startswith("["):
-            # 可能是尚未闭合的情绪标签，先缓冲
-            if "]" not in stripped and len(self._buffer) < MAX_TAG_BUFFER:
-                return ""
-            match = EMOTION_TAG_RE.match(self._buffer)
-            if match:
-                self._started = True
-                self._after_tag = True
-                rest = self._buffer[match.end():]
-                self._buffer = ""
-                return rest
-            # 以 '[' 开头但不是情绪标签 → 普通文本
+        if self._buffer[idx] not in _OPEN_CHARS:
+            # 首个有效字符不是左括号 → 不是标签，原样透传
             self._started = True
             text = self._buffer
             self._buffer = ""
             return text
 
-        # 不是标签，直接透传
+        # 以左括号开头：可能是尚未闭合的情绪标签，先缓冲到闭合符
+        has_close = any(ch in _CLOSE_CHARS for ch in self._buffer[idx + 1:])
+        if not has_close and len(self._buffer) < MAX_TAG_BUFFER:
+            return ""
+        match = EMOTION_TAG_RE.match(self._buffer)
         self._started = True
+        if match:
+            self._after_tag = True
+            rest = self._buffer[match.end():]
+            self._buffer = ""
+            return rest
+        # 括号开头但不是情绪标签（如 [笑哭]）→ 普通文本
         text = self._buffer
         self._buffer = ""
         return text

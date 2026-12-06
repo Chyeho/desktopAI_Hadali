@@ -1,5 +1,10 @@
 """单元测试：情绪标签解析与流式过滤 agent/graph/emotion.py"""
+import time
+
+from langchain_core.messages import AIMessage
+
 from backend.agent.graph.emotion import EmotionStreamFilter, parse_emotion_tag
+from backend.agent.graph.runner import CompanionGraphAgent
 
 
 class TestParseEmotionTag:
@@ -32,6 +37,32 @@ class TestParseEmotionTag:
         emotion, reply = parse_emotion_tag("[emotion:SAD]\n有点难过")
         assert emotion == "sad"
         assert reply == "有点难过"
+
+    def test_chinese_placeholder_tag_is_stripped(self):
+        """模型原样抄回占位“标签”时也必须剥离，只回退 neutral"""
+        emotion, reply = parse_emotion_tag("[emotion:标签]\n我在听呢")
+        assert emotion == "neutral"
+        assert reply == "我在听呢"
+
+    def test_fullwidth_brackets_and_colon(self):
+        emotion, reply = parse_emotion_tag("［emotion：happy］\n今天真开心")
+        assert emotion == "happy"
+        assert reply == "今天真开心"
+
+    def test_backtick_wrapped_tag(self):
+        emotion, reply = parse_emotion_tag("`[emotion:happy]`\n今天真开心")
+        assert emotion == "happy"
+        assert reply == "今天真开心"
+
+    def test_markdown_and_quote_wrapped_tag(self):
+        emotion, reply = parse_emotion_tag('**[emotion:shy]**\n“你好呀”')
+        assert emotion == "shy"
+        assert reply == "“你好呀”"
+
+    def test_tag_with_trailing_space_only(self):
+        emotion, reply = parse_emotion_tag("[emotion:relaxed]   ")
+        assert emotion == "relaxed"
+        assert reply == ""
 
 
 class TestEmotionStreamFilter:
@@ -80,3 +111,61 @@ class TestEmotionStreamFilter:
         filter_ = EmotionStreamFilter()
         assert filter_.feed("[emotion:calm]") == ""
         assert filter_.flush() == ""
+
+    def test_backtick_wrapped_tag_split_across_tokens(self):
+        """反引号包装 + 跨 token 拆分也不能泄漏标签"""
+        filter_ = EmotionStreamFilter()
+        outputs = [
+            filter_.feed("`[emot"),
+            filter_.feed("ion:happy]`\n"),
+            filter_.feed("你好"),
+        ]
+        assert "".join(outputs) == "你好"
+
+    def test_fullwidth_tag_in_one_token(self):
+        filter_ = EmotionStreamFilter()
+        assert filter_.feed("【emotion：shy】\n你好") == "你好"
+
+    def test_chinese_placeholder_tag_in_stream(self):
+        filter_ = EmotionStreamFilter()
+        outputs = [filter_.feed("[emotion:标签]\n"), filter_.feed("我在听呢")]
+        assert "".join(outputs) == "我在听呢"
+
+    def test_wrapper_only_buffered_until_tag(self):
+        filter_ = EmotionStreamFilter()
+        assert filter_.feed("`") == ""
+        assert filter_.feed("[emotion:happy]`\n") == ""
+        assert filter_.feed("你好") == "你好"
+
+    def test_wrapper_before_plain_text_passthrough(self):
+        filter_ = EmotionStreamFilter()
+        assert filter_.feed("**你好") == "**你好"
+
+    def test_wrapper_before_non_tag_bracket(self):
+        filter_ = EmotionStreamFilter()
+        assert filter_.feed("`[笑哭]`") == "`[笑哭]`"
+
+
+class TestBuildResultReply:
+    """_build_result 必须返回剥离标签的干净 reply"""
+
+    @staticmethod
+    def _agent() -> CompanionGraphAgent:
+        agent = CompanionGraphAgent.__new__(CompanionGraphAgent)
+        agent.mode_config = {"name": "emotion"}
+        return agent
+
+    def test_reply_strips_tag_even_without_kwargs_emotion(self):
+        message = AIMessage(content="[emotion:标签]\n我在听呢")
+        result = self._agent()._build_result([message], [], time.perf_counter())
+        assert result["reply"] == "我在听呢"
+        assert result["emotion"] == "neutral"
+
+    def test_reply_clean_and_emotion_kept_from_kwargs(self):
+        message = AIMessage(
+            content="**[emotion:happy]**\n今天真开心",
+            additional_kwargs={"emotion": "happy"},
+        )
+        result = self._agent()._build_result([message], [], time.perf_counter())
+        assert result["reply"] == "今天真开心"
+        assert result["emotion"] == "happy"
