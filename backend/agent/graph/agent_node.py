@@ -26,6 +26,7 @@ from backend.agent.graph.config import (
 from backend.agent.graph.emotion import parse_emotion_tag
 from backend.agent.graph.state import AgentState
 from backend.agent.graph.tooling import get_agent_tools, select_tools_for
+from backend.core.tracing import report_span_now, trace_span
 from utils.logger_handler import logger
 from utils.prompt_loader import load_graph_prompt
 from utils.time_utils import (
@@ -150,7 +151,9 @@ class AgentNode:
             )
 
         llm_with_tools = self.llm.bind_tools(tools) if tools else self.llm
-        ai_message = to_ai_message(invoke_llm(llm_with_tools, context))
+        # 可选 LangSmith 追踪点：agent 模型调用（工具数 / 可重试错误数）
+        with trace_span("agent.llm", tool_count=len(tools), retry_errors=retry_errors):
+            ai_message = to_ai_message(invoke_llm(llm_with_tools, context))
 
         tool_calls = getattr(ai_message, "tool_calls", None)
         if tool_calls and over_limit:
@@ -163,6 +166,7 @@ class AgentNode:
             tool_names = [call.get("name") for call in tool_calls]
             brief = _last_user_text(raw_messages)
             logger.info(f"[graph.agent]请求工具：{tool_names}")
+            report_span_now("agent.tool_call", tools=tool_names, retry_errors=retry_errors)
             return {
                 "messages": [ai_message],
                 "task_brief": brief,
@@ -170,4 +174,5 @@ class AgentNode:
             }
 
         logger.info(f"[graph.agent]最终回复，工具：{[t.name for t in tools]}")
+        report_span_now("agent.reply", tool_count=len(tools), retry_errors=retry_errors)
         return {"messages": [finalize_reply(ai_message, self.time_format)]}

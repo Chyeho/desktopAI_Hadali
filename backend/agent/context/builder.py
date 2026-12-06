@@ -16,6 +16,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, To
 from backend.agent.context.budget import TOTAL_TOKEN_BUDGET, Segment, trim_to_budget
 from backend.agent.context.labels import label_tool_result
 from backend.agent.memory.profile import build_profile_text, build_relation_text
+from backend.core.tracing import report_span_now
 
 
 def _content(message: BaseMessage) -> str:
@@ -118,5 +119,7 @@ def build_context(state: dict, system_prompt: str = "", profile: dict | None = N
                   budget: int = TOTAL_TOKEN_BUDGET) -> list[BaseMessage]:
     '''装配本轮送入模型的上下文（人格 + 画像前置 / 关系摘要中段 / 对话+工具后缀）'''
     segments = build_segments(state, system_prompt, profile)
-    kept, _ = trim_to_budget(segments, budget)
+    kept, record = trim_to_budget(segments, budget)
+    # 可选 LangSmith 追踪点：上下文预算裁剪记录（未配置时 no-op）
+    report_span_now("context.trim", **record, segment_count=len(segments), kept_count=len(kept))
     return _to_messages(kept)

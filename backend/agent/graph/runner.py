@@ -34,6 +34,7 @@ from backend.agent.memory.vector_store import (
     VECTOR_INDEX_ENV,
 )
 from backend.agent.turn import TurnResult
+from backend.core.tracing import report_span_now
 from backend.agent.graph.emotion import EmotionStreamFilter, parse_emotion_tag
 from backend.agent.graph.main_graph import build_main_graph
 from backend.agent.graph.tooling import mcp_status_snapshot
@@ -259,6 +260,9 @@ class CompanionGraphAgent:
             for turn_index, group in buckets.items():
                 self.vector_store.add_turn(session_id, turn_index, group)
             self._indexed_counts[session_id] = len(cleaned)
+            # 可选 LangSmith 追踪点：L0 向量索引写入
+            report_span_now("memory.vector_index", session_id=session_id,
+                            pending=len(pending), turns=len(buckets))
         except Exception as e:
             logger.warning(f"[graph.runner]L0 索引写入失败，本轮跳过：{e}")
 
@@ -270,6 +274,8 @@ class CompanionGraphAgent:
             facts = self.fact_extractor.extract(messages)
             if facts:
                 upsert_facts(self.fact_store, facts)
+                # 可选 LangSmith 追踪点：L2 事实写入 / 覆盖
+                report_span_now("memory.facts", written=len(facts))
         except Exception as e:
             logger.error(f"[graph.runner]事实提炼/归档失败：{str(e)}")
 
