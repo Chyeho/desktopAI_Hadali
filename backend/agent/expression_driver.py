@@ -7,16 +7,16 @@ from utils.logger_handler import logger
 
 # 支持的情感标签集合（与系统提示词中约定保持一致）
 VALID_EMOTIONS = {
-    "happy",      # 开心（暂无对应动作，保持常态）
-    "sad",        # 难过（Flick@Body）
-    "angry",      # 生气（Tap@Body）
-    "surprised",  # 惊讶（Tap）
+    "happy",      # 开心（Flick + 笑眼）
+    "sad",        # 难过（Flick@Body + 低垂眉眼）
+    "angry",      # 生气（Tap@Body + 皱眉撇嘴）
+    "surprised",  # 惊讶（Tap + 睁大眼张嘴）
     "neutral",    # 平静（保持常态）
-    "shy",        # 害羞（FlickDown）
-    "worried",    # 担心（暂无对应动作，占位）
-    "excited",    # 兴奋（暂无对应动作，占位）
-    "thinking",   # 思考（Idle）
-    "relaxed",    # 放松（Flick）
+    "shy",        # 害羞（FlickDown + 脸红）
+    "worried",    # 担心（FlickDown + 垂眉）
+    "excited",    # 兴奋（Tap + 睁大眼张嘴）
+    "thinking",   # 思考（Idle + 眼球上移）
+    "relaxed",    # 放松（Flick + 笑眼）
 }
 
 

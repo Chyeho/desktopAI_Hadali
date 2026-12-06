@@ -14,6 +14,7 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QCursor, QMouseEvent
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
+from client.emotion_map import MOTION_POSE_MAP
 from client.live2d_behavior import (
     STATE_EMOTION_PLAYING,
     STATE_EMOTION_RETURNING,
@@ -34,6 +35,10 @@ MODEL_PATH = get_abs_path("Resources/v3/hiyori/hiyori_free_t08.model3.json")
 
 # 表情动作播放结束后，参数平滑过渡回常态的时长（秒）
 NEUTRAL_RETURN_DURATION = 1.5
+
+# 表情最短展示时长（秒）：模型自带 motion 多为循环动作，IsMotionFinished 可能长时间不返回，
+# 用固定时长兜底，保证表情能看清且不会永久卡在某个动作里
+EMOTION_HOLD_SECONDS = 3.0
 
 # 鼠标跟随的逐帧平滑系数（0~1，越大越跟手；120fps 下 0.25 约 90ms 收敛）
 CURSOR_SMOOTH_FACTOR = 0.25
@@ -70,6 +75,8 @@ class Live2DWidget(QOpenGLWidget):
         # 动作状态机与表情回归过渡
         self._motion_state = STATE_IDLE         # 当前动作状态（见 STATE_* 常量）
         self._return_transition = None          # 回常态过渡 {from, to, t, duration}
+        self._emotion_group = None              # 正在展示的表情动作组（用于叠加面部参数）
+        self._emotion_hold_until = 0.0          # 表情最短展示截止时刻（monotonic）
         self._last_frame_time = time.perf_counter()
         # 空闲随机动作调度
         self._rng = random.Random()
@@ -114,7 +121,8 @@ class Live2DWidget(QOpenGLWidget):
         self._last_frame_time = now
         live2d.clearBuffer()
         self.model.Update()
-        # 关键：Update 之后、Draw 之前写入过渡参数，否则会被 Update 覆盖
+        # 关键：Update 之后、Draw 之前写入参数，否则会被 Update 覆盖
+        self._apply_emotion_pose()
         self._update_return_transition(dt)
         self.model.Draw()
         if self.need_fit:
@@ -200,11 +208,15 @@ class Live2DWidget(QOpenGLWidget):
         """推进动作状态机：动作结束后回归空闲，空闲到点触发随机动作"""
         if self.model is None:
             return
-        if (self._motion_state == STATE_EMOTION_PLAYING
-                and self.model.IsMotionFinished()):
-            # 表情动作结束 → 平滑过渡回常态
-            self._motion_state = next_state_on_motion_end(self._motion_state)
-            self._start_return_to_neutral(NEUTRAL_RETURN_DURATION)
+        if self._motion_state == STATE_EMOTION_PLAYING:
+            # 表情动作结束或达到最短展示时长 → 平滑过渡回常态
+            try:
+                finished = self.model.IsMotionFinished()
+            except Exception:
+                finished = True
+            if finished or time.monotonic() >= self._emotion_hold_until:
+                self._motion_state = next_state_on_motion_end(self._motion_state)
+                self._start_return_to_neutral(NEUTRAL_RETURN_DURATION)
         elif (self._motion_state == STATE_RANDOM_PLAYING
                 and self.model.IsMotionFinished()):
             self._motion_state = next_state_on_motion_end(self._motion_state)
@@ -270,8 +282,11 @@ class Live2DWidget(QOpenGLWidget):
         """播放指定动作组（FORCE 优先级，覆盖随机动作）；播完由状态机接管"""
         if self.model is None:
             return
+        logger.info(f"[Live2DWidget]播放表情动作：{group}")
         self._return_transition = None
         self._random_due_at = None          # 取消待触发的随机动作
+        self._emotion_group = group
+        self._emotion_hold_until = time.monotonic() + EMOTION_HOLD_SECONDS
         self._motion_state = STATE_EMOTION_PLAYING
         try:
             self.model.SetAutoBlinkEnable(False)
@@ -282,13 +297,32 @@ class Live2DWidget(QOpenGLWidget):
             self.model.StartMotion(group, 0, live2d.MotionPriority.FORCE)
         except Exception as e:
             logger.warning(f"[Live2DWidget]表情动作播放失败 {group}：{e}")
+            self._emotion_group = None
             self._motion_state = STATE_IDLE
             self._restore_auto_anim()
             self._schedule_random_motion()
 
+    def _apply_emotion_pose(self) -> None:
+        """表情播放期间叠加面部参数（嘴型/眉毛/脸颊/眯眼）
+
+        模型自带的动作组幅度偏小，仅靠动作难以看出情绪；这里在 Update 之后
+        覆写面部参数，让表情清晰可辨；动作结束后由回常态过渡平滑还原。
+        """
+        if self._motion_state != STATE_EMOTION_PLAYING or self.model is None:
+            return
+        pose = MOTION_POSE_MAP.get(self._emotion_group or "")
+        if not pose:
+            return
+        for pid, value in pose.items():
+            try:
+                self.model.SetParameterValue(pid, float(value), 1.0)
+            except Exception:
+                pass
+
     def reset_emotion(self) -> None:
         """打断时立刻回到常态：停止当前动作、取消回常态过渡并恢复自动眨眼/呼吸"""
         self._return_transition = None
+        self._emotion_group = None
         self._motion_state = STATE_IDLE
         if self.model is not None:
             stop_all = getattr(self.model, "StopAllMotions", None)
@@ -304,6 +338,7 @@ class Live2DWidget(QOpenGLWidget):
         """启动平滑过渡：所有参数从当前值回到 default（常态）"""
         if self.model is None:
             return
+        self._emotion_group = None
         ids = self.model.GetParamIds()
         frm, to = {}, {}
         for i, pid in enumerate(ids):

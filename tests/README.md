@@ -55,7 +55,7 @@ uv run pytest tests/ --cov --cov-report=term-missing
 | `test_env_utils.py` | `utils/env_utils.py` | 5 | `.env` 解析、注释/引号、缺失文件抛错与 `missing_ok` 降级 |
 | `test_logger_handler.py` | `utils/logger_handler.py` | 6 | 日志器幂等创建、控制台/文件处理器、日志级别 |
 | `test_time_utils.py` | `utils/time_utils.py` | 23 | `now_str` / `with_user_time` / `with_reply_time` / 前后缀剥离 / 任意位置时间标记清除 / `TimeMarkerStreamFilter` 跨块去标记与幂等性 |
-| `test_expression_driver.py` | `backend/agent/expression_driver.py` | 16 | 10 种情感标签集合、情感→动作映射、`drive_expression` 各分支 |
+| `test_expression_driver.py` | `backend/agent/expression_driver.py` | 16 | 10 种情感标签集合、情感→动作与面部参数映射、`drive_expression` 各分支 |
 | `test_history.py` | `backend/agent/history.py` | 15 | `HistoryStore` 加载容错 / 保存 roundtrip / 裁剪窗口 / 整体替换 / system prompt 管理 |
 | `test_facade_engine.py` | `backend/core/facade.py` | 5 | graph-only 构造、图生成参数、`.env` 读取、未初始化 agent 保护 |
 | `test_graph_state.py` | `backend/agent/graph/state.py` | 3 | `AgentState` 字段与 `add_messages` 归并 |
